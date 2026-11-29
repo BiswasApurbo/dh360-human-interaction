@@ -1,5 +1,7 @@
 """Unit tests for Frame and FrameSource implementations."""
 
+from unittest.mock import MagicMock
+
 import numpy as np
 import pytest
 
@@ -106,3 +108,36 @@ def test_webcam_frame_source_init() -> None:
     assert default_source.prefer_mjpeg is True
     assert default_source.capture_fps == 30.0
     assert default_source.is_live is True
+
+
+def test_webcam_frame_source_180_rotation() -> None:
+    """Verify that WebcamFrameSource applies 180-degree rotation (cv2.flip(image, -1))."""
+    source = WebcamFrameSource(camera_index=0)
+    # Create an asymmetric test image: top-left is white (255), rest is black (0)
+    test_img = np.zeros((100, 100, 3), dtype=np.uint8)
+    test_img[0, 0] = [255, 255, 255]
+
+    mock_cap = MagicMock()
+    # First return test_img, then set stop_event
+    call_count = 0
+
+    def mock_read():
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return True, test_img.copy()
+        source._stop_event.set()
+        return False, None
+
+    mock_cap.isOpened.return_value = True
+    mock_cap.read.side_effect = mock_read
+    mock_cap.get.return_value = 30.0
+
+    source._cap = mock_cap
+    source._stop_event.clear()
+    source._capture_worker()
+
+    # After 180 rotation, top-left pixel (0,0) must have moved to bottom-right (99,99)
+    assert source._latest_image is not None
+    assert np.array_equal(source._latest_image[99, 99], [255, 255, 255])
+    assert np.array_equal(source._latest_image[0, 0], [0, 0, 0])
