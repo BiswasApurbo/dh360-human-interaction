@@ -10,7 +10,6 @@ import numpy as np
 
 from dh360_hi.vision.embedder import (
     EmbeddingResult,
-    compute_cosine_similarity,
     normalize_l2,
 )
 
@@ -206,11 +205,95 @@ class FaceRecognizer(BaseFaceRecognizer):
         if not entry.embeddings:
             return -1.0
 
-        sims = [compute_cosine_similarity(query_norm, e) for e in entry.embeddings]
+        d = query_norm.shape[0]
+        rows: list[np.ndarray] = []
+        for e in entry.embeddings:
+            if e is None or e.size == 0:
+                msg = f"Empty embedding encountered for person '{entry.person_id}'"
+                raise ValueError(msg)
+            flat = e.flatten().astype(np.float32)
+            if flat.shape[0] != d:
+                msg = (
+                    f"Embedding dimension {flat.shape[0]} does not match query dimension "
+                    f"{d} for person '{entry.person_id}'"
+                )
+                raise ValueError(msg)
+            rows.append(flat)
+
+        mat = np.array(rows, dtype=np.float32)
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        zero_mask = (norms < 1e-12).squeeze(axis=1)
+        norms[zero_mask] = 1.0
+        mat_norm = mat / norms
+        mat_norm[zero_mask] = 0.0
+
+        sims = np.dot(mat_norm, query_norm)
         if self._config.aggregation_method == "mean":
             return float(np.mean(sims))
         # Default: "max" similarity
         return float(np.max(sims))
+
+    def _score_candidates_vectorized(
+        self,
+        query_norm: np.ndarray,
+        entries: list[GalleryEntry],
+    ) -> list[MatchCandidate]:
+        """Vectorized calculation of match candidates across all compatible gallery entries."""
+        d = query_norm.shape[0]
+        all_rows: list[np.ndarray] = []
+        person_ranges: list[tuple[GalleryEntry, int, int]] = []
+        current_idx = 0
+
+        for entry in entries:
+            start_idx = current_idx
+            for e in entry.embeddings:
+                if e is None or e.size == 0:
+                    msg = f"Empty embedding encountered for person '{entry.person_id}'"
+                    raise ValueError(msg)
+                flat = e.flatten().astype(np.float32)
+                if flat.shape[0] != d:
+                    msg = (
+                        f"Embedding dimension {flat.shape[0]} does not match query dimension "
+                        f"{d} for person '{entry.person_id}'"
+                    )
+                    raise ValueError(msg)
+                all_rows.append(flat)
+                current_idx += 1
+            person_ranges.append((entry, start_idx, current_idx))
+
+        if all_rows:
+            mat = np.array(all_rows, dtype=np.float32)
+            norms = np.linalg.norm(mat, axis=1, keepdims=True)
+            zero_mask = (norms < 1e-12).squeeze(axis=1)
+            norms[zero_mask] = 1.0
+            mat_norm = mat / norms
+            mat_norm[zero_mask] = 0.0
+            all_sims = np.dot(mat_norm, query_norm)
+        else:
+            all_sims = np.array([], dtype=np.float32)
+
+        candidates: list[MatchCandidate] = []
+        for entry, start_idx, end_idx in person_ranges:
+            if start_idx == end_idx:
+                sim = -1.0
+            else:
+                slice_sims = all_sims[start_idx:end_idx]
+                if self._config.aggregation_method == "mean":
+                    sim = float(np.mean(slice_sims))
+                else:
+                    sim = float(np.max(slice_sims))
+
+            if sim >= -1.0:
+                candidates.append(
+                    MatchCandidate(
+                        person_id=entry.person_id,
+                        display_name=entry.display_name,
+                        similarity=sim,
+                        distance=float(1.0 - sim),
+                    )
+                )
+
+        return candidates
 
     def recognize(
         self,
@@ -279,26 +362,14 @@ class FaceRecognizer(BaseFaceRecognizer):
             )
 
         # 3. Model Compatibility & Candidate Scoring
-        candidates: list[MatchCandidate] = []
+        compatible_entries = [
+            entry
+            for entry in self._gallery.list_entries()
+            if not self._config.require_model_match
+            or (entry.model_name == q_model_name and entry.model_version == q_model_version)
+        ]
 
-        for entry in self._gallery.list_entries():
-            if self._config.require_model_match and (
-                entry.model_name != q_model_name or entry.model_version != q_model_version
-            ):
-                continue
-
-            sim = self._compute_person_similarity(query_norm, entry)
-            if sim >= -1.0:
-                candidates.append(
-                    MatchCandidate(
-                        person_id=entry.person_id,
-                        display_name=entry.display_name,
-                        similarity=sim,
-                        distance=float(1.0 - sim),
-                    )
-                )
-
-        if not candidates and self._config.require_model_match:
+        if not compatible_entries and self._config.require_model_match:
             return RecognitionResult(
                 outcome=RecognitionOutcome.NO_MATCH,
                 top_match=None,
@@ -313,6 +384,8 @@ class FaceRecognizer(BaseFaceRecognizer):
                     f"{q_model_name} v{q_model_version}"
                 ),
             )
+
+        candidates = self._score_candidates_vectorized(query_norm, compatible_entries)
 
         # 4. Sort candidates by similarity descending
         candidates.sort(key=lambda c: c.similarity, reverse=True)

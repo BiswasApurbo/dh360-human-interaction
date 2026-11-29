@@ -3,7 +3,11 @@
 import numpy as np
 import pytest
 
-from dh360_hi.vision.embedder import EmbeddingResult, normalize_l2
+from dh360_hi.vision.embedder import (
+    EmbeddingResult,
+    compute_cosine_similarity,
+    normalize_l2,
+)
 from dh360_hi.vision.recognition import (
     FaceRecognizer,
     GalleryEntry,
@@ -242,3 +246,292 @@ def test_recognizer_replace_gallery_updates_recognition() -> None:
     # Query with Alice is now UNREGISTERED
     res3 = recognizer.recognize(emb_alice)
     assert res3.outcome == RecognitionOutcome.UNREGISTERED
+
+
+def test_scalar_vs_vectorized_similarity_equivalence() -> None:
+    """Verify vectorized matching is numerically equivalent to scalar cosine similarities."""
+    np.random.seed(101)
+    dim = 128
+    entries = []
+    for i in range(5):
+        embs = [_create_synthetic_embedding(i * 10 + j, dim=dim) for j in range(3)]
+        entries.append(
+            GalleryEntry(
+                person_id=f"p{i:03d}",
+                display_name=f"Person {i}",
+                embeddings=embs,
+            )
+        )
+
+    gallery = InMemoryGallery(entries)
+    recognizer = FaceRecognizer(gallery=gallery)
+
+    query = _create_synthetic_embedding(999, dim=dim)
+    res = recognizer.recognize(query)
+
+    # Compute expected similarities with scalar compute_cosine_similarity
+    expected_person_max = {}
+    for entry in entries:
+        expected_sims = [compute_cosine_similarity(query, e) for e in entry.embeddings]
+        expected_person_max[entry.person_id] = max(expected_sims)
+
+    # Top match must match the highest scalar person
+    best_scalar_person = max(expected_person_max.items(), key=lambda kv: kv[1])[0]
+    assert res.top_match is not None
+    assert res.top_match.person_id == best_scalar_person
+    assert res.top_match.similarity == pytest.approx(
+        expected_person_max[best_scalar_person], abs=1e-5
+    )
+
+    # Every person similarity computed by _compute_person_similarity must match scalar exactly
+    for entry in entries:
+        vec_sim = recognizer._compute_person_similarity(query, entry)
+        assert vec_sim == pytest.approx(expected_person_max[entry.person_id], abs=1e-5)
+
+
+def test_random_normalized_embeddings_matching() -> None:
+    """Verify matching across random normalized Gaussian embeddings preserves decision."""
+    np.random.seed(202)
+    dim = 128
+    entries = []
+    for i in range(10):
+        embs = [_create_synthetic_embedding(float(i + 1), dim=dim)]
+        entries.append(
+            GalleryEntry(
+                person_id=f"id_{i}",
+                display_name=f"Random Person {i}",
+                embeddings=embs,
+            )
+        )
+
+    gallery = InMemoryGallery(entries)
+    recognizer = FaceRecognizer(gallery=gallery)
+
+    # Query matching person 4 exactly
+    target_emb = entries[4].embeddings[0]
+    res = recognizer.recognize(target_emb)
+
+    assert res.outcome == RecognitionOutcome.IDENTIFIED
+    assert res.person_id == "id_4"
+    assert res.confidence_score == pytest.approx(1.0, abs=1e-5)
+
+
+def test_non_normalized_embeddings_handling() -> None:
+    """Verify gallery with unnormalized vectors produces accurate normalized cosine similarities."""
+    dim = 128
+    base_v = _create_unit_vector(dim, 0)
+    unnorm_v1 = 4.5 * base_v
+    unnorm_v2 = 0.2 * base_v
+
+    gallery = InMemoryGallery(
+        [
+            GalleryEntry(
+                person_id="p_scale",
+                display_name="Scaled Identity",
+                embeddings=[unnorm_v1, unnorm_v2],
+            )
+        ]
+    )
+    recognizer = FaceRecognizer(gallery=gallery)
+    res = recognizer.recognize(base_v)
+
+    assert res.outcome == RecognitionOutcome.IDENTIFIED
+    assert res.person_id == "p_scale"
+    assert res.confidence_score == pytest.approx(1.0, abs=1e-5)
+
+
+def test_zero_vector_in_gallery_handled_safely() -> None:
+    """Verify zero vectors in gallery evaluate to 0.0 similarity without NaN or crash."""
+    dim = 128
+    zero_vec = np.zeros(dim, dtype=np.float32)
+    valid_vec = _create_unit_vector(dim, 0)
+
+    gallery = InMemoryGallery(
+        [
+            GalleryEntry(
+                person_id="p_zero",
+                display_name="Zero Person",
+                embeddings=[zero_vec],
+            ),
+            GalleryEntry(
+                person_id="p_valid",
+                display_name="Valid Person",
+                embeddings=[valid_vec],
+            ),
+        ]
+    )
+    recognizer = FaceRecognizer(gallery=gallery)
+    res = recognizer.recognize(valid_vec)
+
+    assert res.outcome == RecognitionOutcome.IDENTIFIED
+    assert res.person_id == "p_valid"
+    assert res.second_match is not None
+    assert res.second_match.person_id == "p_zero"
+    assert res.second_match.similarity == pytest.approx(0.0, abs=1e-5)
+
+
+def test_empty_gallery_and_zero_embedding_entries() -> None:
+    """Verify entries with empty embeddings return -1.0 similarity and UNREGISTERED outcome."""
+    dim = 128
+    gallery = InMemoryGallery(
+        [
+            GalleryEntry(
+                person_id="p_empty",
+                display_name="Empty Person",
+                embeddings=[],
+            )
+        ]
+    )
+    recognizer = FaceRecognizer(gallery=gallery)
+    query = _create_unit_vector(dim, 0)
+    res = recognizer.recognize(query)
+
+    assert res.outcome == RecognitionOutcome.UNREGISTERED
+    assert res.top_match is not None
+    assert res.top_match.person_id == "p_empty"
+    assert res.top_match.similarity == -1.0
+
+
+def test_multiple_identities_ranking_and_margins() -> None:
+    """Verify ranking and margins across multiple competing identities."""
+    dim = 128
+    base = _create_unit_vector(dim, 0)
+    # Target: highly similar (1.00)
+    e_top = base
+    # Competitor: moderately similar (0.80)
+    e_second = normalize_l2(0.80 * base + 0.60 * _create_unit_vector(dim, 1))
+    # Distant competitor (0.0)
+    e_distant = _create_unit_vector(dim, 2)
+
+    gallery = InMemoryGallery(
+        [
+            GalleryEntry(person_id="p_top", display_name="Top", embeddings=[e_top]),
+            GalleryEntry(person_id="p_sec", display_name="Second", embeddings=[e_second]),
+            GalleryEntry(person_id="p_dist", display_name="Distant", embeddings=[e_distant]),
+        ]
+    )
+    recognizer = FaceRecognizer(
+        gallery=gallery,
+        config=RecognitionConfig(similarity_threshold=0.65, min_similarity_margin=0.08),
+    )
+    res = recognizer.recognize(base)
+
+    assert res.outcome == RecognitionOutcome.IDENTIFIED
+    assert res.person_id == "p_top"
+    assert res.top_match.similarity > res.second_match.similarity
+    assert res.similarity_margin == pytest.approx(0.20, abs=1e-5)
+
+
+def test_equal_similarity_scores_stable_tie_breaking() -> None:
+    """Verify stable tie-breaking when two identities achieve identical similarity scores."""
+    dim = 128
+    same_emb = _create_unit_vector(dim, 0)
+
+    # p_first registered before p_second
+    gallery = InMemoryGallery(
+        [
+            GalleryEntry(person_id="p_first", display_name="First", embeddings=[same_emb]),
+            GalleryEntry(person_id="p_second", display_name="Second", embeddings=[same_emb]),
+        ]
+    )
+    recognizer = FaceRecognizer(gallery=gallery)
+    res = recognizer.recognize(same_emb)
+
+    # Stable sort must select p_first as top_match
+    assert res.top_match is not None
+    assert res.top_match.person_id == "p_first"
+    assert res.second_match is not None
+    assert res.second_match.person_id == "p_second"
+    assert res.top_match.similarity == pytest.approx(res.second_match.similarity, abs=1e-5)
+
+
+def test_similarity_threshold_boundary_cases() -> None:
+    """Verify exact boundary behavior immediately above and below authorization threshold."""
+    dim = 128
+    threshold = 0.65
+
+    # Vector 1: similarity = 0.651 (> threshold)
+    # Cos(theta) = 0.651 -> x = 0.651, y = sqrt(1 - 0.651^2)
+    x_above = 0.651
+    y_above = float(np.sqrt(1.0 - x_above**2))
+    emb_above = np.zeros(dim, dtype=np.float32)
+    emb_above[0] = x_above
+    emb_above[1] = y_above
+
+    # Vector 2: similarity = 0.649 (< threshold)
+    x_below = 0.649
+    y_below = float(np.sqrt(1.0 - x_below**2))
+    emb_below = np.zeros(dim, dtype=np.float32)
+    emb_below[0] = x_below
+    emb_below[1] = y_below
+
+    base = _create_unit_vector(dim, 0)
+
+    # Test Above
+    rec_above = FaceRecognizer(
+        gallery=InMemoryGallery(
+            [GalleryEntry(person_id="p_above", display_name="Above", embeddings=[emb_above])]
+        ),
+        config=RecognitionConfig(similarity_threshold=threshold),
+    )
+    res_above = rec_above.recognize(base)
+    assert res_above.outcome == RecognitionOutcome.IDENTIFIED
+    assert res_above.confidence_score > threshold
+
+    # Test Below
+    rec_below = FaceRecognizer(
+        gallery=InMemoryGallery(
+            [GalleryEntry(person_id="p_below", display_name="Below", embeddings=[emb_below])]
+        ),
+        config=RecognitionConfig(similarity_threshold=threshold),
+    )
+    res_below = rec_below.recognize(base)
+    assert res_below.outcome == RecognitionOutcome.UNREGISTERED
+    assert res_below.confidence_score < threshold
+
+
+def test_invalid_embedding_dimensions_raises_value_error() -> None:
+    """Verify gallery containing embedding of mismatched dimension raises ValueError."""
+    gallery = InMemoryGallery(
+        [
+            GalleryEntry(
+                person_id="p_bad_dim",
+                display_name="Bad Dimension Person",
+                embeddings=[np.ones(64, dtype=np.float32)],  # 64-dim vs 128-dim query
+            )
+        ]
+    )
+    recognizer = FaceRecognizer(gallery=gallery)
+    query_128 = _create_unit_vector(128, 0)
+
+    with pytest.raises(
+        ValueError, match="Embedding dimension 64 does not match query dimension 128"
+    ):
+        recognizer.recognize(query_128)
+
+
+def test_mean_aggregation_scalar_equivalence() -> None:
+    """Verify mean aggregation method produces identical results to scalar mean."""
+    dim = 128
+    e1 = _create_unit_vector(dim, 0)
+    e2 = _create_unit_vector(dim, 1)
+
+    gallery = InMemoryGallery(
+        [
+            GalleryEntry(
+                person_id="p_mean",
+                display_name="Mean Aggregation User",
+                embeddings=[e1, e2],
+            )
+        ]
+    )
+    recognizer = FaceRecognizer(
+        gallery=gallery,
+        config=RecognitionConfig(aggregation_method="mean", similarity_threshold=0.40),
+    )
+    query = e1
+    res = recognizer.recognize(query)
+
+    # e1 dot e1 = 1.0, e2 dot e1 = 0.0 -> mean = 0.50
+    assert res.outcome == RecognitionOutcome.IDENTIFIED
+    assert res.confidence_score == pytest.approx(0.50, abs=1e-5)

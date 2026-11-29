@@ -400,6 +400,8 @@ class WebcamFrameSource(FrameSource):
 
             success, image = cap.read()
             if success and image is not None:
+                # 180° rotation: physically inverted robot camera mount
+                image = cv2.flip(image, -1)
                 now = time.monotonic()
                 with self._frame_lock:
                     self._latest_image = image
