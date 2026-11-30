@@ -349,6 +349,8 @@ def step_enrollment_session(
     _require_active_session(service, person_id, tenant_id=tenant_id)
     progress = service.step_enrollment()
     resp = progress.to_dict()
+    if resp.get("last_rejection_reason") == "identity_conflict":
+        resp["error_code"] = "DUPLICATE_FACE"
 
     # Redact sensitive conflict identity details if operator lacks PERSONS_READ scope
     if not _operator.has_scope(OperatorScope.PERSONS_READ):
@@ -405,7 +407,8 @@ def commit_enrollment_session(
         if not _operator.has_scope(OperatorScope.PERSONS_READ):
             raise ConflictAppError(
                 "Potential duplicate identity detected. This face appears to match an existing "
-                "registered person. Enrollment has been blocked pending identity verification."
+                "registered person. Enrollment has been blocked pending identity verification.",
+                details={"error_code": exc.details.get("error_code")},
             ) from exc
         raise
     return result.to_dict()

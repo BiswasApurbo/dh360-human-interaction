@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/features/auth/use-auth";
 import type { PersonProfile } from "./types";
+import { commitConflictWarning, duplicateFaceWarning } from "./duplicate-warning";
 
 interface EnrollmentProgress {
   session_id: string;
@@ -236,9 +237,7 @@ function EnrollmentDialogContent({
       // Determine real-time feedback and dynamic delay
       let nextDelayMs = 250;
       if (data.last_rejection_reason === "identity_conflict") {
-        const msg = data.conflict_display_name
-          ? t("duplicateIdentityWarning", { name: data.conflict_display_name })
-          : t("duplicateIdentityGenericWarning");
+        const msg = duplicateFaceWarning(t, data.conflict_display_name);
         setLastFeedback(msg);
         setError(msg);
         setIsPaused(true);
@@ -507,7 +506,13 @@ function EnrollmentDialogContent({
       );
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || errData.error || `HTTP ${res.status}`);
+        const warning = commitConflictWarning(t, errData);
+        if (warning) {
+          setError(warning);
+          setLastFeedback(warning);
+          return;
+        }
+        throw new Error(errData.detail || t("enrollFailed"));
       }
       setSuccess(true);
       setTimeout(() => {
@@ -515,25 +520,11 @@ function EnrollmentDialogContent({
         onClose();
       }, 1600);
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : "";
-      if (
-        errMsg.includes("duplicate") ||
-        errMsg.includes("registered as") ||
-        errMsg.includes("registered person") ||
-        errMsg.includes("conflict")
-      ) {
-        const msg = progress?.conflict_display_name
-          ? t("duplicateIdentityWarning", { name: progress.conflict_display_name })
-          : t("duplicateIdentityGenericWarning");
-        setError(msg);
-        setLastFeedback(msg);
-      } else {
-        setError(errMsg || t("enrollFailed"));
-      }
+      setError((err instanceof Error && err.message) || t("enrollFailed"));
     } finally {
       setCommitting(false);
     }
-  }, [getHeaders, person.person_id, onSuccess, onClose, t, progress?.conflict_display_name]);
+  }, [getHeaders, person.person_id, onSuccess, onClose, t]);
 
   // Directional metrics
   const target = progress?.target_samples ?? 30;

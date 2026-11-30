@@ -284,6 +284,9 @@ class EnrollmentResult:
     total_attempts: int
     error_message: str | None
     rejection_counts: dict[str, int]
+    # Set only when a commit is rejected by cross-identity duplicate protection.
+    error_code: str | None = None
+    conflict_display_name: str | None = None
 
 
 class BaseFaceEnrollment(ABC):
@@ -880,9 +883,11 @@ class FaceEnrollmentController(BaseFaceEnrollment):
             s.conflict_display_name = conf_name
             s.conflict_similarity = conf_sim
             s.rejection_counts[SampleRejectionReason.IDENTITY_CONFLICT.value] += 1
-            logger.info(
-                "Identity conflict detected: candidate matches existing person '%s' (similarity: %.4f >= %.2f)",
-                conf_name,
+            logger.warning(
+                "Identity conflict detected: enrolling person %s matches existing person %s "
+                "(similarity: %.4f >= %.2f)",
+                s.person_id,
+                conf_pid,
                 conf_sim,
                 self._config.identity_conflict_threshold,
             )
@@ -897,10 +902,12 @@ class FaceEnrollmentController(BaseFaceEnrollment):
             s.conflict_display_name = conf_name
             s.conflict_similarity = conf_sim
             s.rejection_counts[SampleRejectionReason.UNCERTAIN_IDENTITY.value] += 1
-            logger.info(
-                "Uncertain identity match: candidate similarity %.4f with '%s' in [%.2f, %.2f)",
+            logger.warning(
+                "Uncertain identity match: enrolling person %s, similarity %.4f with person %s "
+                "in [%.2f, %.2f)",
+                s.person_id,
                 conf_sim,
-                conf_name,
+                conf_pid,
                 self._config.identity_uncertain_threshold,
                 self._config.identity_conflict_threshold,
             )
@@ -1167,6 +1174,8 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                     total_attempts=s.attempts,
                     error_message=err_msg,
                     rejection_counts=dict(s.rejection_counts),
+                    error_code="DUPLICATE_FACE",
+                    conflict_display_name=conf_name,
                 )
                 self._session = None
                 return result
@@ -1196,6 +1205,7 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                     total_attempts=s.attempts,
                     error_message=err_msg,
                     rejection_counts=dict(s.rejection_counts),
+                    error_code="UNCERTAIN_DUPLICATE",
                 )
                 self._session = None
                 return result

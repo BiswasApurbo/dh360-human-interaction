@@ -15,9 +15,13 @@ Covers all 10 mandatory identity-integrity test scenarios from Section 9:
 
 from __future__ import annotations
 
+import dataclasses
+from unittest.mock import MagicMock, patch
+
 import numpy as np
 import pytest
 
+from dh360_hi.api.routers import enrollment as enrollment_router
 from dh360_hi.api.security import OperatorPrincipal, OperatorScope
 from dh360_hi.backend.database import DatabaseManager
 from dh360_hi.backend.exceptions import ValidationError
@@ -715,3 +719,118 @@ def test_scenario_13_conflict_fields_cleared_on_non_conflicting_frames(test_setu
     assert prog2.conflict_similarity is None
     assert prog2.samples_collected == 1
 
+
+
+# ---------------------------------------------------------------------------
+# Structured duplicate-conflict errors consumed by the enrollment modal
+# ---------------------------------------------------------------------------
+
+
+def _controller(test_setup, vector):
+    _, _, svc, _, _, _, gallery = test_setup
+    return FaceEnrollmentController(
+        detector=MockDetector(),
+        quality_gate=MockQualityGate(),
+        aligner=MockAligner(),
+        embedder=MockEmbedder(vector),
+        person_service=svc,
+        gallery=gallery,
+        config=EnrollmentConfig(minimum_samples=1, target_samples=1, direction_targets={}),
+    )
+
+
+def _call_router(endpoint, ctrl, scopes):
+    """Run a real enrollment router function against a controller-backed service."""
+    service = MagicMock()
+    service.step_enrollment.side_effect = lambda: EnrollmentProgressDTO.from_progress(
+        ctrl.process_frame(
+            Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=1, timestamp=1.0)
+        )
+    )
+    request = MagicMock()
+    request.app.state.service = service
+    request.headers = {}
+    operator = OperatorPrincipal(scopes=frozenset(scopes))
+    with patch.object(enrollment_router, "_require_active_session"), patch.object(
+        enrollment_router, "_get_service", return_value=service
+    ):
+        if endpoint == "step":
+            return enrollment_router.step_enrollment_session("p", request, operator)
+        return enrollment_router.commit_enrollment_session("p", request, operator)
+
+
+@pytest.mark.parametrize("can_read", [True, False])
+def test_step_duplicate_returns_stable_code_and_authorized_name(test_setup, can_read):
+    _, _, _, alice, bob, alice_vec, _ = test_setup
+    ctrl = _controller(test_setup, alice_vec)
+    ctrl.start_session(bob.person_id)
+    scopes = [OperatorScope.ENROLLMENT_MANAGE]
+    if can_read:
+        scopes.append(OperatorScope.PERSONS_READ)
+
+    resp = _call_router("step", ctrl, scopes)
+
+    assert resp["error_code"] == "DUPLICATE_FACE"
+    assert resp["samples_collected"] == 0
+    assert resp["conflict_display_name"] == (alice.display_name if can_read else None)
+
+
+def test_step_new_identity_is_not_paused(test_setup):
+    _, _, _, _, bob, _, _ = test_setup
+    ctrl = _controller(test_setup, _make_vector(4242))
+    ctrl.start_session(bob.person_id)
+
+    resp = _call_router("step", ctrl, [OperatorScope.PERSONS_READ])
+
+    assert "error_code" not in resp
+    assert resp["last_rejection_reason"] is None
+    assert resp["samples_collected"] == 1
+    assert ctrl.commit_session().is_success is True
+
+
+def test_commit_duplicate_result_carries_code_and_name_and_persists_nothing(test_setup):
+    _, repo, _, alice, bob, alice_vec, _ = test_setup
+    ctrl = _controller(test_setup, _make_vector(4242))
+    ctrl.start_session(bob.person_id)
+    ctrl.process_frame(
+        Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=1, timestamp=1.0)
+    )
+    # A sample that now collides with Alice must still be stopped by the commit-time check.
+    sample = ctrl._session.samples[0]
+    ctrl._session.samples[0] = dataclasses.replace(sample, embedding=normalize_l2(alice_vec))
+    before = len(repo.get_embeddings_for_person(bob.person_id))
+
+    result = ctrl.commit_session()
+
+    assert result.is_success is False
+    assert result.error_code == "DUPLICATE_FACE"
+    assert result.conflict_display_name == alice.display_name
+    assert len(repo.get_embeddings_for_person(bob.person_id)) == before
+
+
+@pytest.mark.parametrize("can_read", [True, False])
+def test_commit_conflict_error_body_is_structured_and_redacted(can_read):
+    error = ConflictAppError(
+        "Cannot commit enrollment: biometric template matches existing registered person 'Alice'.",
+        conflict_key="biometric_identity_conflict",
+        details={"error_code": "DUPLICATE_FACE", "conflict_display_name": "Alice"},
+    )
+    service = MagicMock()
+    service.commit_enrollment.side_effect = error
+    request = MagicMock()
+    request.headers = {}
+    scopes = [OperatorScope.ENROLLMENT_MANAGE]
+    if can_read:
+        scopes.append(OperatorScope.PERSONS_READ)
+
+    with patch.object(enrollment_router, "_require_active_session"), patch.object(
+        enrollment_router, "_get_service", return_value=service
+    ), pytest.raises(ConflictAppError) as raised:
+        enrollment_router.commit_enrollment_session(
+            "p", request, OperatorPrincipal(scopes=frozenset(scopes))
+        )
+
+    body = raised.value.to_dict()
+    assert body["details"]["error_code"] == "DUPLICATE_FACE"
+    assert body["details"].get("conflict_display_name") == ("Alice" if can_read else None)
+    assert can_read or "Alice" not in str(body)

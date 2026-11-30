@@ -856,7 +856,11 @@ class HumanInteractionService:
                         raise ConflictAppError(
                             err,
                             conflict_key="biometric_identity_conflict",
-                            details={"error": err},
+                            details={
+                                "error": err,
+                                "error_code": res.error_code,
+                                "conflict_display_name": res.conflict_display_name,
+                            },
                         )
                     if "duplicate detection gallery unavailable" in err:
                         raise ServiceUnavailableError("biometric_gallery", err)

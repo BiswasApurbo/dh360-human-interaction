@@ -494,7 +494,7 @@
     "readyToCommit": "Template is viable and ready to save",
     "enrollSuccess": "Biometric template enrolled successfully.",
     "enrollFailed": "Enrollment failed. Ensure camera is online and lighting is adequate.",
-    "duplicateIdentityWarning": "This face is already registered as '{name}'.",
+    "duplicateIdentityWarning": "This face is already registered as ''{name}''.",
     "duplicateIdentityGenericWarning": "This face is already registered under another person.",
     "uncertainIdentityWarning": "Potential duplicate identity detected with borderline confidence. Enrollment has been paused for review.",
     "testAuthorization": "Live Recognition Test",
