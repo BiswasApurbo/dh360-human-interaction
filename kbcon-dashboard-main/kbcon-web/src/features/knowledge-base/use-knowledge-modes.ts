@@ -36,7 +36,7 @@ export interface ModeItem {
 
 export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string) {
   const { user, loading: authLoading } = useAuth();
-  const { role, loading: roleLoading } = useRole();
+  const { loading: roleLoading } = useRole();
   const [modes, setModes] = useState<KnowledgeMode[]>([]);
   const [activeModeId, setActiveModeId] = useState<string | null>(null);
   const [total, setTotal] = useState<number>(0);

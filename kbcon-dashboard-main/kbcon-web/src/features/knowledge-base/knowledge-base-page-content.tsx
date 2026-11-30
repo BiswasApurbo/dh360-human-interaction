@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useTranslations } from "next-intl";
 import { motion, AnimatePresence } from "motion/react";
 import {
   GraduationCap,
@@ -19,11 +18,7 @@ import {
   X,
   Radio,
   Sliders,
-  ChevronRight,
-  ExternalLink,
-  Bot,
   Sparkles,
-  Info,
 } from "lucide-react";
 import { useRole } from "@/features/auth/use-role";
 import {
@@ -36,8 +31,7 @@ import {
 type TabFilter = "all" | "university" | "hospital" | "custom";
 
 export function KnowledgeBasePageContent() {
-  const t = useTranslations("KnowledgeBase");
-  const { role, loading: roleLoading } = useRole();
+  const { role } = useRole();
 
   const [activeTab, setActiveTab] = useState<TabFilter>("all");
   const [search, setSearch] = useState("");
@@ -721,7 +715,7 @@ export function KnowledgeBasePageContent() {
                 <h3 className="text-lg font-bold text-slate-900">Delete Knowledge Mode?</h3>
               </div>
               <p className="mt-2 text-sm text-slate-600">
-                Are you sure you want to delete <span className="font-bold text-slate-900">"{deletingMode.name}"</span>? All associated Q&A items will be permanently removed.
+                Are you sure you want to delete <span className="font-bold text-slate-900">&ldquo;{deletingMode.name}&rdquo;</span>? All associated Q&A items will be permanently removed.
               </p>
               <div className="mt-5 flex items-center justify-end gap-2.5">
                 <button
@@ -758,7 +752,7 @@ function ModeDocumentsDrawer({
   onClose: () => void;
 }) {
   const [docSearch, setDocSearch] = useState("");
-  const { items, total, loading, refresh, createItem, updateItem, deleteItem } = useModeItems(
+  const { items, total, loading, createItem, updateItem, deleteItem } = useModeItems(
     mode.mode_id,
     docSearch
   );
