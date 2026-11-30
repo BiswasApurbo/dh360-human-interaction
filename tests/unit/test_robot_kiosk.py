@@ -206,6 +206,7 @@ def test_kiosk_api_endpoints() -> None:
     assert res_state.status_code == 200
     data = res_state.json()
     assert "robot_id" in data
+    assert data["name"] == "কেবিকন"
     assert data["is_authorized"] is True
     assert data["display_name"] == "Arif"
     assert data["is_muted"] is False
@@ -223,3 +224,80 @@ def test_kiosk_api_endpoints() -> None:
     res_interrupt = client.post("/kiosk/interrupt")
     assert res_interrupt.status_code == 200
     assert res_interrupt.json()["status"] == "success"
+
+
+def test_kiosk_identity_category_and_language_combinations() -> None:
+    """Test all 4 category and language combinations for Kb-001 kiosk display."""
+    from dh360_hi.backend.robot_registry import RobotRecord
+
+    cases = [
+        {"category": "institution", "language": "en", "expected_mode": "education"},
+        {"category": "institution", "language": "bn", "expected_mode": "education"},
+        {"category": "healthcare", "language": "en", "expected_mode": "healthcare"},
+        {"category": "healthcare", "language": "bn", "expected_mode": "healthcare"},
+    ]
+
+    for case in cases:
+        rec = RobotRecord.from_dict({
+            "id": "Kb-001",
+            "name": "KB",
+            "category": case["category"],
+            "language": case["language"],
+        })
+        assert rec.name == "কেবিকন"
+        assert rec.category == case["category"]
+        assert rec.language == case["language"]
+        assert rec.mode == case["expected_mode"]
+
+
+def test_kiosk_html_renders_authoritative_kebicon_name() -> None:
+    """The rendered kiosk HTML must contain the authoritative Bengali spelling কেবিকন."""
+    mock_service = MagicMock()
+    mock_service.event_bus = EventBus()
+    mock_service.runtime = None
+
+    app = create_app(service=mock_service)
+    client = TestClient(app)
+
+    res = client.get("/kiosk")
+    assert res.status_code == 200
+    assert "কেবিকন" in res.text
+
+
+def test_robot_registry_mtime_dynamic_reload(temp_config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """RobotRegistry must dynamically reload when the offline cache file is updated on disk."""
+    cache_file = temp_config_dir / "robot_config.json"
+    cache_file.write_text(json.dumps({
+        "robot_id": "Kb-001",
+        "name": "KB",
+        "language": "bn",
+        "category": "institution",
+    }), encoding="utf-8")
+
+    from dh360_hi.backend import robot_registry
+    monkeypatch.setattr(robot_registry, "OFFLINE_CONFIG_CACHE_CANDIDATES", [cache_file])
+    monkeypatch.setattr(robot_registry, "ROBOT_ID_FILE_CANDIDATES", [temp_config_dir / "robot.json"])
+
+    RobotRegistry.reset_instance()
+    registry = RobotRegistry.get_instance()
+
+    robot1 = registry.get_active_robot()
+    assert robot1.language == "bn"
+    assert robot1.category == "institution"
+
+    # Now update file on disk with English and Healthcare
+    cache_file.write_text(json.dumps({
+        "robot_id": "Kb-001",
+        "name": "KB",
+        "language": "en",
+        "category": "healthcare",
+    }), encoding="utf-8")
+    # Touch mtime to ensure it is in the future
+    new_mtime = cache_file.stat().st_mtime + 2.0
+    import os
+    os.utime(cache_file, (new_mtime, new_mtime))
+
+    robot2 = registry.get_active_robot()
+    assert robot2.language == "en"
+    assert robot2.category == "healthcare"
+    assert robot2.name == "কেবিকন"

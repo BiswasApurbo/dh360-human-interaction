@@ -87,9 +87,11 @@ def _get_current_kiosk_state(request: Request) -> dict[str, Any]:
         last_user_query = coord.last_user_query
         last_robot_response = coord.last_robot_response
 
+    kiosk_name = "কেবিকন" if active_robot.robot_id != "UNPROVISIONED" else "Unprovisioned Robot"
+
     return {
         "robot_id": active_robot.robot_id,
-        "name": active_robot.name,
+        "name": kiosk_name,
         "language": active_robot.language,
         "mode": active_robot.mode,
         "category": getattr(active_robot, "category", "institution"),

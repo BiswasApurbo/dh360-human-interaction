@@ -60,15 +60,13 @@ class RobotRecord:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RobotRecord:
         """Construct record from dictionary with safe field normalizations."""
-        raw_lang = str(data.get("language") or "bn").strip().lower()
+        config_dict = data.get("config") if isinstance(data.get("config"), dict) else {}
+        raw_lang = str(
+            data.get("language")
+            or config_dict.get("defaultLanguage")
+            or "bn"
+        ).strip().lower()
         norm_lang = "en" if raw_lang in ("en", "english") else "bn"
-
-        raw_mode = str(data.get("mode") or "education").strip().lower()
-        norm_mode = (
-            "healthcare"
-            if raw_mode in ("healthcare", "clinic", "hospital", "medical")
-            else "education"
-        )
 
         raw_k_mode = data.get("knowledgeModeId") or data.get("knowledge_mode_id") or data.get("knowledge_mode")
         norm_k_mode = str(raw_k_mode).strip() if raw_k_mode and str(raw_k_mode).strip() else None
@@ -80,14 +78,22 @@ class RobotRecord:
             norm_category = "healthcare"
         elif norm_k_mode and norm_k_mode.startswith("univ-"):
             norm_category = "institution"
-        elif norm_mode == "healthcare":
+        elif str(data.get("mode") or "").strip().lower() in ("healthcare", "clinic", "hospital", "medical"):
             norm_category = "healthcare"
         else:
             norm_category = "institution"
 
+        norm_mode = "healthcare" if norm_category == "healthcare" else "education"
+        robot_id = str(data.get("id") or data.get("robot_id") or "Kb-001").strip()
+        raw_name = str(data.get("name") or "").strip()
+        if not raw_name or raw_name in ("KB", "KBCON Humanoid", f"KBCON {robot_id}"):
+            robot_name = "কেবিকন"
+        else:
+            robot_name = raw_name
+
         return cls(
-            robot_id=str(data.get("id") or data.get("robot_id") or "Kb-001").strip(),
-            name=str(data.get("name") or "KBCON Humanoid").strip(),
+            robot_id=robot_id,
+            name=robot_name,
             language=norm_lang,
             mode=norm_mode,
             tenant_id=(
@@ -98,7 +104,7 @@ class RobotRecord:
                 or None
             ),
             status=str(data.get("status") or "online").strip().lower(),
-            type=str(data.get("type") or "Humanoid").strip(),
+            type=str(data.get("type") or ("Health" if norm_mode == "healthcare" else "Education")).strip(),
             last_synced=str(
                 data.get("last_synced") or data.get("updatedAt") or datetime.now(UTC).isoformat()
             ),
@@ -120,6 +126,8 @@ class RobotRegistry:
         self._default_robot_id = default_robot_id
         self._firestore_client = firestore_client
         self._active_robot: RobotRecord | None = None
+        self._cache_mtime: float = 0.0
+        self._firestore_watch: Any | None = None
 
     @classmethod
     def get_instance(cls) -> RobotRegistry:
@@ -223,6 +231,7 @@ class RobotRegistry:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache_path.write_text(json.dumps(record.to_dict(), indent=2), encoding="utf-8")
             cache_path.chmod(0o600)
+            self._cache_mtime = cache_path.stat().st_mtime
             logger.info("Saved authoritative robot config to offline cache at %s", cache_path)
         except Exception as exc:
             logger.warning(
@@ -317,6 +326,19 @@ class RobotRegistry:
 
     def get_active_robot(self) -> RobotRecord:
         """Return the currently cached or resolved active robot record."""
+        # 1. Check if local cache file mtime has changed on disk
+        cache_path = self._get_cache_path()
+        try:
+            if cache_path.exists():
+                mtime = cache_path.stat().st_mtime
+                if mtime > self._cache_mtime:
+                    cached = self._load_cached_config(self.resolve_local_robot_id())
+                    if cached is not None:
+                        self._active_robot = cached
+                        self._cache_mtime = mtime
+        except Exception:
+            pass
+
         if self._active_robot is None:
             return self.resolve_authoritative_config()
         return self._active_robot
@@ -325,3 +347,58 @@ class RobotRegistry:
         """Directly update the active robot record (for tests or dynamic reconfiguration)."""
         self._active_robot = record
         self._save_cached_config(record)
+
+    def start_firestore_listener(self) -> None:
+        """Listen to real-time configuration changes from Firestore if available."""
+        if self._firestore_watch is not None:
+            return
+
+        db = self._firestore_client
+        if db is None:
+            try:
+                from dh360_hi.api.routers.admin import get_firebase_firestore
+
+                db = get_firebase_firestore()
+            except Exception:
+                db = None
+
+        if db is None:
+            logger.debug("Firestore client unavailable for real-time listener.")
+            return
+
+        target_id = self.resolve_local_robot_id()
+        if target_id == "UNPROVISIONED":
+            return
+
+        def _on_snapshot(doc_snapshots, changes, read_time):
+            try:
+                for doc in doc_snapshots:
+                    if doc.exists:
+                        raw_data = doc.to_dict() or {}
+                        raw_data["id"] = target_id
+                        rec = RobotRecord.from_dict(raw_data)
+                        self._save_cached_config(rec)
+                        self._active_robot = rec
+                        logger.info(
+                            "Real-time Firestore update received for robot '%s': %s",
+                            target_id,
+                            rec,
+                        )
+            except Exception as snap_exc:
+                logger.warning("Error processing Firestore snapshot: %s", snap_exc)
+
+        try:
+            doc_ref = db.collection("robots").document(target_id)
+            self._firestore_watch = doc_ref.on_snapshot(_on_snapshot)
+            logger.info("Started real-time Firestore on_snapshot listener for robot '%s'", target_id)
+        except Exception as exc:
+            logger.warning("Could not start Firestore on_snapshot listener: %s", exc)
+
+    def stop_firestore_listener(self) -> None:
+        """Stop active Firestore real-time snapshot watcher."""
+        if self._firestore_watch is not None:
+            try:
+                self._firestore_watch.unsubscribe()
+            except Exception:
+                pass
+            self._firestore_watch = None

@@ -59,10 +59,10 @@ class EdgeHeartbeatClient:
         raw_url = (
             central_url
             or os.environ.get("KBCON_CENTRAL_URL")
-            or "https://kbcon-dashboard-client.vercel.app,https://kbcon-dashboard-gamma.vercel.app"
+            or "https://kbcon.vercel.app,https://kbcon-dashboard-dhbd360.vercel.app"
         )
         self.central_urls = [u.strip().rstrip("/") for u in raw_url.split(",") if u.strip()]
-        self.central_url = self.central_urls[0] if self.central_urls else "https://kbcon-dashboard-client.vercel.app"
+        self.central_url = self.central_urls[0] if self.central_urls else "https://kbcon.vercel.app"
         self.interval_seconds = max(5.0, interval_seconds)
         self.min_backoff = min_backoff_seconds
         self.max_backoff = max_backoff_seconds
@@ -201,10 +201,7 @@ class EdgeHeartbeatClient:
 
             # Synchronize remote config if provided
             if self.on_config_synced and isinstance(latest_data, dict):
-                remote_config = latest_data.get("config", {})
-                if remote_config != self._synced_config:
-                    self._synced_config = remote_config
-                    self.on_config_synced(latest_data)
+                self.on_config_synced(latest_data)
 
             logger.info(
                 "Heartbeat acknowledged by central dashboard (robot '%s', tenant '%s')",
