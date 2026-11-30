@@ -47,7 +47,17 @@ class KioskStateResponse(BaseModel):
     )
     is_muted: bool = Field(..., description="Whether microphone recording is actively muted")
     last_user_query: str = Field("", description="Latest recognized user speech prompt")
-    last_robot_response: str = Field("", description="Latest spoken robot response")
+    last_robot_response: str = Field(
+        "", description="Answer to last_user_query; empty until that turn's answer is ready"
+    )
+    turn_id: str = Field("", description="Conversation turn the question and answer belong to")
+    turn_seq: int = Field(0, description="Monotonic turn number")
+    turn_status: str = Field(
+        "",
+        description="waiting, receiving, ready, speaking, completed, failed or interrupted",
+    )
+    instance_id: str = Field("", description="Changes when the backend restarts")
+    revision: int = Field(0, description="Orders snapshots from one backend instance")
 
 
 class KioskTurnRequest(BaseModel):
@@ -76,16 +86,19 @@ def _get_current_kiosk_state(request: Request) -> dict[str, Any]:
             is_authorized = True
             display_name = current_auth.display_name or current_auth.person_id
 
-    interaction_state = "idle"
-    is_muted = False
-    last_user_query = ""
-    last_robot_response = ""
-
+    display: dict[str, Any] = {
+        "state": "idle",
+        "is_muted": False,
+        "turn_id": "",
+        "turn_seq": 0,
+        "turn_status": "",
+        "last_user_query": "",
+        "last_robot_response": "",
+        "instance_id": "",
+        "revision": 0,
+    }
     if coord is not None:
-        interaction_state = coord.current_state
-        is_muted = coord.is_microphone_muted
-        last_user_query = coord.last_user_query
-        last_robot_response = coord.last_robot_response
+        display = coord.display_snapshot()
 
     kiosk_name = "কেবিকন" if active_robot.robot_id != "UNPROVISIONED" else "Unprovisioned Robot"
 
@@ -96,12 +109,9 @@ def _get_current_kiosk_state(request: Request) -> dict[str, Any]:
         "mode": active_robot.mode,
         "category": getattr(active_robot, "category", "institution"),
         "tenant_id": active_robot.tenant_id,
-        "state": interaction_state,
         "is_authorized": is_authorized,
         "display_name": display_name,
-        "is_muted": is_muted,
-        "last_user_query": last_user_query,
-        "last_robot_response": last_robot_response,
+        **display,
     }
 
 
@@ -202,26 +212,23 @@ async def stream_kiosk_events(request: Request) -> StreamingResponse:
 
     auth_ctrl = getattr(request.app.state, "authorization_controller", None)
 
+    def _enqueue(snapshot: dict[str, Any]) -> None:
+        # When full, drop the oldest snapshot: the newest one must always be delivered.
+        if event_queue.full():
+            event_queue.get_nowait()
+        event_queue.put_nowait(snapshot)
+
     def _state_listener(new_state: str, metadata: dict[str, Any]) -> None:
         try:
-            snapshot = _get_current_kiosk_state(request)
-            snapshot["state"] = new_state
-            if "user_text" in metadata:
-                snapshot["last_user_query"] = metadata["user_text"]
-            if "response_text" in metadata:
-                snapshot["last_robot_response"] = metadata["response_text"]
-            loop.call_soon_threadsafe(
-                lambda: event_queue.put_nowait(snapshot) if not event_queue.full() else None
-            )
+            # Never patch individual fields from event metadata: a delayed event could
+            # attach its text to a newer turn's question.
+            loop.call_soon_threadsafe(_enqueue, _get_current_kiosk_state(request))
         except Exception as exc:
             logger.debug("Kiosk event queue error: %s", exc)
 
     def _auth_listener(session: Any) -> None:
         try:
-            snapshot = _get_current_kiosk_state(request)
-            loop.call_soon_threadsafe(
-                lambda: event_queue.put_nowait(snapshot) if not event_queue.full() else None
-            )
+            loop.call_soon_threadsafe(_enqueue, _get_current_kiosk_state(request))
         except Exception as exc:
             logger.debug("Kiosk auth queue error: %s", exc)
 

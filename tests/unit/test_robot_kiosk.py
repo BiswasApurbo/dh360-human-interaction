@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from dh360_hi.api.app import create_app
 from dh360_hi.application.dialogue_coordinator import DialogueCoordinator
 from dh360_hi.backend.knowledge_service import KnowledgeService
-from dh360_hi.backend.robot_registry import RobotRegistry
+from dh360_hi.backend.robot_registry import RobotRecord, RobotRegistry
 from dh360_hi.contracts.authorization import AuthorizationSession, AuthorizationStatus
 from dh360_hi.contracts.dialogue import MockLLMProvider
 from dh360_hi.edge.event_bus import EventBus
@@ -166,6 +166,7 @@ def test_dialogue_coordinator_mute_and_interrupt() -> None:
 
 def test_kiosk_api_endpoints() -> None:
     """Verify FastAPI /kiosk endpoints return valid HTML, state, mute, and interrupt."""
+    RobotRegistry.get_instance().set_active_robot(RobotRecord(robot_id="KB-TEST-01"))
     mock_service = MagicMock()
     mock_service.event_bus = EventBus()
     mock_service.runtime = None

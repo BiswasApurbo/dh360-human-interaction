@@ -79,6 +79,11 @@ jobs:
           NODE_OPTIONS: "--import tsx"
         run: node tests/test_dh360_bff.mjs
 
+      - name: Run Enrollment Duplicate Warning Tests
+        env:
+          NODE_OPTIONS: "--import tsx"
+        run: node tests/test_enrollment_duplicate_warning.mjs
+
       - name: Run Dashboard Production Build
         env:
           NEXT_PUBLIC_FIREBASE_API_KEY: "AIzaSyDummyKeyForBuildValidationOnly12345"

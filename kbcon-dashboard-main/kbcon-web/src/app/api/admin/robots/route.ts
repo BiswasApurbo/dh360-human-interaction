@@ -425,11 +425,14 @@ export async function PATCH(request: Request) {
           : null;
 
       // Determine authoritative category for compatibility check (using updated category if changed in this request)
-      const currentCategory =
-        (updates.category as string) ||
-        (currentData.category === "healthcare" || currentData.mode === "healthcare"
-          ? "healthcare"
-          : "institution");
+      // The stored category wins; the legacy `mode` field only fills in when it is missing.
+      const storedCategory =
+        currentData.category === "healthcare" || currentData.category === "institution"
+          ? currentData.category
+          : currentData.mode === "healthcare"
+            ? "healthcare"
+            : "institution";
+      const currentCategory = (updates.category as string) || storedCategory;
 
       if (targetModeId) {
         // Enforce strict category compatibility

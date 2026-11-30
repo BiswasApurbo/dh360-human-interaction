@@ -661,9 +661,27 @@
         document.getElementById("subtitle-user").textContent = "";
       }
 
+      // The answer line always belongs to the question above it. Until that turn has an
+      // answer, say so instead of leaving the previous turn's text on screen.
+      const robotLine = document.getElementById("subtitle-robot");
       if (currentState.last_robot_response) {
-        document.getElementById("subtitle-robot").textContent = currentState.last_robot_response;
+        robotLine.textContent = currentState.last_robot_response;
+      } else if (currentState.turn_id) {
+        const pending = ["waiting", "receiving"].includes(currentState.turn_status);
+        const label = currentState.turn_status === "failed" ? "error" : currentState.turn_status;
+        robotLine.textContent = pending ? s.thinking : (s[label] || "");
       }
+    }
+
+    // Applies a backend snapshot unless it is older than the one already shown.
+    function applySnapshot(data) {
+      const sameBackend = data.instance_id && data.instance_id === currentState.instance_id;
+      if (sameBackend && data.revision < currentState.revision) {
+        return false;
+      }
+      currentState = Object.assign(currentState, data);
+      renderUI();
+      return true;
     }
 
     // Natural Eye Blinking loop
@@ -743,9 +761,7 @@
 
       eventSource.onmessage = (event) => {
         try {
-          const data = JSON.parse(event.data);
-          currentState = Object.assign(currentState, data);
-          renderUI();
+          applySnapshot(JSON.parse(event.data));
         } catch (err) {
           console.error("Error parsing event data:", err);
         }
@@ -763,10 +779,7 @@
     // Initial fetch and start SSE
     fetch("/kiosk/state")
       .then(res => res.json())
-      .then(data => {
-        currentState = Object.assign(currentState, data);
-        renderUI();
-      })
+      .then(applySnapshot)
       .catch(err => {
         console.warn("Initial state fetch error; waiting for SSE:", err);
       })

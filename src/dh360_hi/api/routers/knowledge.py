@@ -594,6 +594,17 @@ async def activate_knowledge_mode(
             detail=f"Knowledge mode '{mode_id}' not found.",
         )
 
+    # A provisioned robot's mode comes only from its persisted knowledgeModeId. This
+    # endpoint must not act as a second assignment mechanism that overrides it.
+    if knowledge_service.is_robot_bound and mode_id != knowledge_service.active_mode_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This robot's knowledge mode follows its assigned configuration. "
+                "Change the robot's knowledge mode assignment instead."
+            ),
+        )
+
     # 1. Update KnowledgeService
     knowledge_service.set_knowledge_mode(mode_id)
 
@@ -610,18 +621,6 @@ async def activate_knowledge_mode(
                 knowledge_mode_id=knowledge_service.active_mode_id,
             )
             llm.update_system_instruction(new_instruction)
-
-    # 3. Persist to RobotRegistry
-    try:
-        from dh360_hi.backend.robot_registry import RobotRegistry
-
-        registry = RobotRegistry.get_instance()
-        active_robot = registry.get_active_robot()
-        if active_robot:
-            active_robot.knowledge_mode_id = mode_id
-            registry.set_active_robot(active_robot)
-    except Exception:
-        pass
 
     return KnowledgeModeActivateResponse(
         status="activated",

@@ -114,6 +114,15 @@ async def update_institution_settings(
             ),
         )
 
+    if knowledge_service.is_robot_bound:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This robot's institution follows its assigned knowledge mode. "
+                "Change the robot's knowledge mode assignment instead."
+            ),
+        )
+
     inst_name = (payload.institution_name or "").strip()
     knowledge_service.set_institution(raw_type, inst_name)
 
