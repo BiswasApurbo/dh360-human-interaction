@@ -232,10 +232,10 @@ def test_kiosk_identity_category_and_language_combinations() -> None:
     from dh360_hi.backend.robot_registry import RobotRecord
 
     cases = [
-        {"category": "institution", "language": "en", "expected_mode": "education"},
-        {"category": "institution", "language": "bn", "expected_mode": "education"},
-        {"category": "healthcare", "language": "en", "expected_mode": "healthcare"},
-        {"category": "healthcare", "language": "bn", "expected_mode": "healthcare"},
+        {"category": "institution", "language": "en", "expected_mode": "education", "expected_name": "KBCON"},
+        {"category": "institution", "language": "bn", "expected_mode": "education", "expected_name": "কেবিকন"},
+        {"category": "healthcare", "language": "en", "expected_mode": "healthcare", "expected_name": "KBCON"},
+        {"category": "healthcare", "language": "bn", "expected_mode": "healthcare", "expected_name": "কেবিকন"},
     ]
 
     for case in cases:
@@ -245,14 +245,14 @@ def test_kiosk_identity_category_and_language_combinations() -> None:
             "category": case["category"],
             "language": case["language"],
         })
-        assert rec.name == "কেবিকন"
+        assert rec.name == case["expected_name"]
         assert rec.category == case["category"]
         assert rec.language == case["language"]
         assert rec.mode == case["expected_mode"]
 
 
 def test_kiosk_html_renders_authoritative_kebicon_name() -> None:
-    """The rendered kiosk HTML must contain the authoritative Bengali spelling কেবিকন."""
+    """The rendered kiosk HTML must contain both KBCON and কেবিকন brand strings."""
     mock_service = MagicMock()
     mock_service.event_bus = EventBus()
     mock_service.runtime = None
@@ -263,6 +263,27 @@ def test_kiosk_html_renders_authoritative_kebicon_name() -> None:
     res = client.get("/kiosk")
     assert res.status_code == 200
     assert "কেবিকন" in res.text
+    assert "KBCON" in res.text
+
+
+def test_kiosk_state_bilingual_brand_name() -> None:
+    """Verify /kiosk/state returns KBCON for English and কেবিকন for Bengali."""
+    registry = RobotRegistry.get_instance()
+    mock_service = MagicMock()
+    mock_service.event_bus = EventBus()
+    mock_service.runtime = None
+    app = create_app(service=mock_service)
+    client = TestClient(app)
+
+    registry.set_active_robot(RobotRecord(robot_id="Kb-001", language="en"))
+    res_en = client.get("/kiosk/state")
+    assert res_en.status_code == 200
+    assert res_en.json()["name"] == "KBCON"
+
+    registry.set_active_robot(RobotRecord(robot_id="Kb-001", language="bn"))
+    res_bn = client.get("/kiosk/state")
+    assert res_bn.status_code == 200
+    assert res_bn.json()["name"] == "কেবিকন"
 
 
 def test_robot_registry_mtime_dynamic_reload(temp_config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -301,4 +322,4 @@ def test_robot_registry_mtime_dynamic_reload(temp_config_dir: Path, monkeypatch:
     robot2 = registry.get_active_robot()
     assert robot2.language == "en"
     assert robot2.category == "healthcare"
-    assert robot2.name == "কেবিকন"
+    assert robot2.name == "KBCON"

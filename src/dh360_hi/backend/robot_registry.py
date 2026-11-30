@@ -87,8 +87,8 @@ class RobotRecord:
         norm_mode = "healthcare" if norm_category == "healthcare" else "education"
         robot_id = str(data.get("id") or data.get("robot_id") or "Kb-001").strip()
         raw_name = str(data.get("name") or "").strip()
-        if not raw_name or raw_name in ("KB", "KBCON Humanoid", f"KBCON {robot_id}"):
-            robot_name = "কেবিকন"
+        if not raw_name or raw_name in ("KB", "KBCON Humanoid", f"KBCON {robot_id}", "কেবিকন", "KBCON"):
+            robot_name = "KBCON" if norm_lang == "en" else "কেবিকন"
         else:
             robot_name = raw_name
 

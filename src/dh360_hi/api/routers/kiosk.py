@@ -100,7 +100,14 @@ def _get_current_kiosk_state(request: Request) -> dict[str, Any]:
     if coord is not None:
         display = coord.display_snapshot()
 
-    kiosk_name = "কেবিকন" if active_robot.robot_id != "UNPROVISIONED" else "Unprovisioned Robot"
+    if active_robot.robot_id == "UNPROVISIONED":
+        kiosk_name = "Unprovisioned Robot"
+    elif active_robot.name and active_robot.name not in ("KB", "KBCON Humanoid", f"KBCON {active_robot.robot_id}", "কেবিকন", "KBCON"):
+        kiosk_name = active_robot.name
+    elif active_robot.language == "en":
+        kiosk_name = "KBCON"
+    else:
+        kiosk_name = "কেবিকন"
 
     return {
         "robot_id": active_robot.robot_id,

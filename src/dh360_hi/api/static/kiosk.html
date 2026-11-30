@@ -511,6 +511,7 @@
     // State management & Localizations
     const STRINGS = {
       bn: {
+        brandName: "কেবিকন",
         booting: "শুরু হচ্ছে...",
         idle: "অপেক্ষারত",
         listening: "শুনছি...",
@@ -537,6 +538,7 @@
         reconnecting: "পুনরায় সংযোগ..."
       },
       en: {
+        brandName: "KBCON",
         booting: "Booting...",
         idle: "Idle",
         listening: "Listening...",
@@ -566,7 +568,7 @@
 
     let currentState = {
       robot_id: "KB001",
-      name: "KBCON Humanoid",
+      name: "কেবিকন",
       language: "bn",
       mode: "education",
       category: "institution",
@@ -618,7 +620,10 @@
         robotBadge.style.backgroundColor = "rgba(239, 68, 68, 0.5)";
         robotBadge.style.borderColor = "rgba(239, 68, 68, 0.8)";
       } else {
-        robotBadge.textContent = "কেবিকন";
+        const brandName = (currentState.name && currentState.name !== "কেবিকন" && currentState.name !== "KBCON" && currentState.name !== "KB" && currentState.name !== "KBCON Humanoid" && currentState.name !== "Unprovisioned Robot")
+          ? currentState.name
+          : (s.brandName || (lang === "en" ? "KBCON" : "কেবিকন"));
+        robotBadge.textContent = brandName;
         robotBadge.style.backgroundColor = "rgba(14, 165, 233, 0.25)";
         robotBadge.style.borderColor = "rgba(56, 189, 248, 0.5)";
       }

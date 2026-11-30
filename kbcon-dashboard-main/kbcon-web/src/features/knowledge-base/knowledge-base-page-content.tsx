@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   GraduationCap,
@@ -20,6 +20,7 @@ import {
   Sliders,
   Sparkles,
 } from "lucide-react";
+import { useAuth } from "@/features/auth/use-auth";
 import { useRole } from "@/features/auth/use-role";
 import { auth } from "@/lib/firebase";
 import { Link } from "@/i18n/navigation";
@@ -35,8 +36,9 @@ import { findActiveMode, getModeCardState, isModeCompatible } from "./mode-assig
 type TabFilter = "all" | "university" | "hospital" | "custom";
 
 export function KnowledgeBasePageContent() {
+  const { user } = useAuth();
   const { role } = useRole();
-  const { robots } = useRobots(role);
+  const { robots, loading: robotsLoading } = useRobots(role);
 
   const [targetRobotId, setTargetRobotId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<TabFilter>("all");
@@ -92,6 +94,36 @@ export function KnowledgeBasePageContent() {
     });
   }, [modes, activeTab, search]);
 
+  // Synchronize targetRobotId with persisted localStorage preference
+  useEffect(() => {
+    if (robots.length === 0) return;
+    const storageKey = user ? `kbcon_target_robot_${user.uid}` : "kbcon_target_robot";
+    let savedId: string | null = null;
+    try {
+      savedId = localStorage.getItem(storageKey);
+    } catch {
+      // ignore
+    }
+
+    if (savedId && robots.some((r) => r.id === savedId)) {
+      if (targetRobotId !== savedId) {
+        setTargetRobotId(savedId);
+      }
+    } else if (!targetRobotId || !robots.some((r) => r.id === targetRobotId)) {
+      setTargetRobotId(robots[0].id);
+    }
+  }, [robots, user, targetRobotId]);
+
+  const handleSelectRobot = (id: string) => {
+    setTargetRobotId(id);
+    const storageKey = user ? `kbcon_target_robot_${user.uid}` : "kbcon_target_robot";
+    try {
+      localStorage.setItem(storageKey, id);
+    } catch {
+      // ignore
+    }
+  };
+
   // Select target robot or first assigned robot by default
   const selectedRobot = useMemo(() => {
     return robots.find((r) => r.id === targetRobotId) ?? robots[0] ?? null;
@@ -111,7 +143,7 @@ export function KnowledgeBasePageContent() {
       if (!isModeCompatible(selectedRobot.category, mode.category)) {
         const allowed = selectedRobot.category === "healthcare" ? "Healthcare" : "University";
         throw new Error(
-          `Incompatible mode: Robot "${selectedRobot.name}" can only be assigned ${allowed} knowledge modes.`
+          `Incompatible mode: Robot "${selectedRobot.name || selectedRobot.id}" can only be assigned ${allowed} knowledge modes.`
         );
       }
 
@@ -134,7 +166,7 @@ export function KnowledgeBasePageContent() {
       }
 
       setActionSuccess(
-        `Successfully activated "${mode.name}" (${mode.short_name}) for robot "${selectedRobot.name}" (${selectedRobot.id}).`
+        `Successfully activated "${mode.name}" (${mode.short_name}) for robot "${selectedRobot.name || selectedRobot.id}" (${selectedRobot.id}).`
       );
       setTimeout(() => setActionSuccess(null), 5000);
     } catch (err) {
@@ -292,8 +324,24 @@ export function KnowledgeBasePageContent() {
         </div>
       </div>
 
-      {/* Target Assigned Robot Selector for Admin */}
-      {robots.length > 0 && (
+      {/* Target Assigned Robot Selector or Empty State for Admin */}
+      {!robotsLoading && robots.length === 0 ? (
+        <div className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-4 shadow-sm">
+          <div className="flex size-10 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+            <AlertCircle className="size-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                No Robots Assigned
+              </span>
+            </div>
+            <p className="text-xs text-amber-800">
+              You currently have no robots assigned to your admin account. Please contact a Superadmin to assign a robot before configuring knowledge modes.
+            </p>
+          </div>
+        </div>
+      ) : robots.length > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-white/90 p-4 shadow-sm backdrop-blur-md">
           <div className="flex items-center gap-3">
             <div className="flex size-10 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
@@ -324,18 +372,18 @@ export function KnowledgeBasePageContent() {
           <div className="flex items-center gap-2">
             <select
               value={selectedRobot?.id ?? ""}
-              onChange={(e) => setTargetRobotId(e.target.value)}
+              onChange={(e) => handleSelectRobot(e.target.value)}
               className="h-9 rounded-xl border border-sky-200 bg-white px-3 text-xs font-semibold text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
             >
               {robots.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.name} ({r.id}) — {r.category === "institution" ? "Institution" : "Healthcare"}
+                  {r.name ? `${r.name} (${r.id})` : r.id} — {r.category === "institution" ? "Institution" : "Healthcare"}
                 </option>
               ))}
             </select>
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Global Alerts / Toasts */}
       {actionSuccess && (
@@ -421,7 +469,7 @@ export function KnowledgeBasePageContent() {
           <div>
             <h2 className="text-base font-bold text-amber-900">No Active Mode</h2>
             <p className="text-xs text-amber-800">
-              Robot &quot;{selectedRobot.name}&quot; ({selectedRobot.id}) has no institution knowledge
+              Robot &quot;{selectedRobot.name || selectedRobot.id}&quot; ({selectedRobot.id}) has no institution knowledge
               mode. Activate a compatible mode below.
             </p>
           </div>
