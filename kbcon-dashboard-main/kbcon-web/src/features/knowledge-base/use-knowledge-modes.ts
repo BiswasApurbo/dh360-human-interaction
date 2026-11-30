@@ -38,7 +38,6 @@ export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string
   const { user, loading: authLoading } = useAuth();
   const { role, loading: roleLoading } = useRole();
   const [modes, setModes] = useState<KnowledgeMode[]>([]);
-  const [activeModeId, setActiveModeId] = useState<string | null>(null);
   const [total, setTotal] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +61,6 @@ export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string
     if (authLoading || roleLoading) return;
     if (role === "superAdmin") {
       setModes([]);
-      setActiveModeId(null);
       setTotal(0);
       setLoading(false);
       return;
@@ -89,7 +87,6 @@ export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string
 
       const data = await res.json();
       setModes(data.modes ?? []);
-      setActiveModeId(data.active_mode_id ?? null);
       setTotal(data.total ?? 0);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error fetching knowledge modes";
@@ -102,22 +99,6 @@ export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string
   useEffect(() => {
     void loadModes();
   }, [loadModes]);
-
-  const activateMode = async (modeId: string) => {
-    const headers = await getAuthHeaders();
-    const res = await fetch(`/api/dh360/knowledge/modes/${encodeURIComponent(modeId)}/activate`, {
-      method: "POST",
-      headers,
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.detail || `Failed to activate mode: HTTP ${res.status}`);
-    }
-    const data = await res.json();
-    setActiveModeId(data.active_mode_id);
-    await loadModes();
-    return data;
-  };
 
   const createMode = async (payload: {
     name: string;
@@ -185,12 +166,10 @@ export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string
 
   return {
     modes,
-    activeModeId,
     total,
     loading,
     error,
     refresh: loadModes,
-    activateMode,
     createMode,
     updateMode,
     deleteMode,

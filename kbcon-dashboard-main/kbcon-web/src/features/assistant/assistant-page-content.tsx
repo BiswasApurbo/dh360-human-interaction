@@ -29,6 +29,7 @@ import type {
   DialogueTurnResponse,
   DialogueVoiceTurnResponse,
 } from "./types";
+import { consumeSseStream, createSpeechGate } from "./stream-utils";
 
 let messageSeq = 0;
 function nextMessageId(prefix: string): string {
@@ -130,10 +131,26 @@ export function AssistantPageContent() {
     scrollToBottom(true);
   }, [messages, isProcessing, isListeningRobot, scrollToBottom]);
 
+  // Only the answer to the most recent, uninterrupted question may be spoken
+  const [speechGate] = useState(createSpeechGate);
+
+  const beginSpeechTurn = useCallback(() => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+    return speechGate.next();
+  }, [speechGate]);
+
   // Handle client-side browser speech synthesis if audio enabled
   const playLocalSpeech = useCallback(
-    (text: string, lang: AssistantLanguage) => {
-      if (!audioEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) {
+    (text: string, lang: AssistantLanguage, speechTurn: number) => {
+      if (
+        !speechGate.isCurrent(speechTurn) ||
+        !audioEnabled ||
+        typeof window === "undefined" ||
+        !("speechSynthesis" in window)
+      ) {
         return;
       }
       try {
@@ -149,15 +166,12 @@ export function AssistantPageContent() {
         setIsSpeaking(false);
       }
     },
-    [audioEnabled]
+    [audioEnabled, speechGate]
   );
 
   // Stop active speech playback / interrupt robot backend / cancel browser mic
   const interruptAudio = useCallback(async () => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-    setIsSpeaking(false);
+    beginSpeechTurn();
     setIsListeningRobot(false);
     setIsListeningBrowser(false);
 
@@ -180,46 +194,7 @@ export function AssistantPageContent() {
     } catch {
       // Best-effort interrupt
     }
-  }, [getHeaders]);
-
-  // Helper to consume Server-Sent Events (SSE) streams incrementally
-  const consumeSseStream = async (
-    response: Response,
-    onEvent: (event: string, data: Record<string, unknown>) => void
-  ): Promise<void> => {
-    if (!response.body) return;
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-
-      let currentEvent = "message";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          currentEvent = "message";
-          continue;
-        }
-        if (trimmed.startsWith("event:")) {
-          currentEvent = trimmed.slice(6).trim();
-        } else if (trimmed.startsWith("data:")) {
-          const dataStr = trimmed.slice(5).trim();
-          try {
-            const parsed = JSON.parse(dataStr);
-            onEvent(currentEvent, parsed);
-          } catch {
-            // ignore malformed SSE line
-          }
-        }
-      }
-    }
-  };
+  }, [beginSpeechTurn, getHeaders]);
 
   // Submit a typed question to the DH360 dialogue coordinator with low-latency streaming
   const handleSendText = async (textToSend?: string) => {
@@ -228,6 +203,7 @@ export function AssistantPageContent() {
 
     setInput("");
     setTurnError(null);
+    const speechTurn = beginSpeechTurn();
 
     const userMessage: ChatMessage = {
       id: nextMessageId("user"),
@@ -352,7 +328,7 @@ export function AssistantPageContent() {
       }
 
       if (modelText) {
-        playLocalSpeech(modelText, modelLang || language);
+        playLocalSpeech(modelText, modelLang || language, speechTurn);
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : t("errorOccurred");
@@ -389,6 +365,7 @@ export function AssistantPageContent() {
 
     setTurnError(null);
     setIsListeningRobot(true);
+    const speechTurn = beginSpeechTurn();
 
     try {
       const baseHeaders = await getHeaders();
@@ -435,7 +412,7 @@ export function AssistantPageContent() {
             isVoice: true,
           },
         ]);
-        playLocalSpeech(data.text, language);
+        playLocalSpeech(data.text, language, speechTurn);
       } else {
         // No utterance detected near the robot microphone
         const promptNotice =
@@ -457,7 +434,7 @@ export function AssistantPageContent() {
           },
         ]);
         if (data.text) {
-          playLocalSpeech(data.text, language);
+          playLocalSpeech(data.text, language, speechTurn);
         }
       }
     } catch (err: unknown) {
@@ -548,6 +525,7 @@ export function AssistantPageContent() {
         }
 
         setIsTranscribingBrowser(true);
+        const speechTurn = beginSpeechTurn();
         try {
           const reader = new FileReader();
           const base64Promise = new Promise<string>((resolve, reject) => {
@@ -676,7 +654,7 @@ export function AssistantPageContent() {
           });
 
           if (modelText) {
-            playLocalSpeech(modelText, modelLang || language);
+            playLocalSpeech(modelText, modelLang || language, speechTurn);
           }
         } catch (transcribeErr: unknown) {
           const msg =

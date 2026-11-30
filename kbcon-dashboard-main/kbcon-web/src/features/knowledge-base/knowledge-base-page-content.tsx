@@ -30,6 +30,7 @@ import {
   type KnowledgeMode,
   type ModeItem,
 } from "./use-knowledge-modes";
+import { findActiveMode, getModeCardState, isModeCompatible } from "./mode-assignment";
 
 type TabFilter = "all" | "university" | "hospital" | "custom";
 
@@ -47,10 +48,8 @@ export function KnowledgeBasePageContent() {
   // Hook for Knowledge Modes
   const {
     modes,
-    activeModeId,
     loading: modesLoading,
     refresh: refreshModes,
-    activateMode,
     createMode,
     updateMode,
     deleteMode,
@@ -93,59 +92,50 @@ export function KnowledgeBasePageContent() {
     });
   }, [modes, activeTab, search]);
 
-  // Find active mode record
-  const activeMode = useMemo(() => {
-    return modes.find((m) => m.mode_id === activeModeId) || null;
-  }, [modes, activeModeId]);
-
   // Select target robot or first assigned robot by default
   const selectedRobot = useMemo(() => {
-    if (targetRobotId) {
-      return robots.find((r) => r.id === targetRobotId) || null;
-    }
-    return robots.length > 0 ? robots[0] : null;
+    return robots.find((r) => r.id === targetRobotId) ?? robots[0] ?? null;
   }, [robots, targetRobotId]);
 
-  // Activate handler
+  // The active mode is always the selected robot's persisted assignment
+  const activeMode = useMemo(() => findActiveMode(selectedRobot, modes), [selectedRobot, modes]);
+
+  // Assign the mode to the selected robot. The robots subscription then moves the
+  // Active Mode badge here and updates the Robots page.
   const handleActivate = async (mode: KnowledgeMode) => {
+    if (!selectedRobot) return;
     setActivatingId(mode.mode_id);
     setActionError(null);
+    setActionSuccess(null);
     try {
-      if (selectedRobot) {
-        // Enforce strict category compatibility
-        if (selectedRobot.category === "institution" && mode.category === "hospital") {
-          throw new Error(
-            `Incompatible mode: Robot "${selectedRobot.name}" is an Institution robot and can only be assigned University knowledge modes.`
-          );
-        }
-        if (selectedRobot.category === "healthcare" && mode.category === "university") {
-          throw new Error(
-            `Incompatible mode: Robot "${selectedRobot.name}" is a Healthcare robot and can only be assigned Healthcare knowledge modes.`
-          );
-        }
-
-        const token = await auth.currentUser?.getIdToken();
-        const res = await fetch("/api/admin/robots", {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            robotId: selectedRobot.id,
-            knowledgeModeId: mode.mode_id,
-          }),
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data.message || data.error || "Failed to assign knowledge mode to robot.");
-        }
+      if (!isModeCompatible(selectedRobot.category, mode.category)) {
+        const allowed = selectedRobot.category === "healthcare" ? "Healthcare" : "University";
+        throw new Error(
+          `Incompatible mode: Robot "${selectedRobot.name}" can only be assigned ${allowed} knowledge modes.`
+        );
       }
 
-      await activateMode(mode.mode_id);
-      const targetLabel = selectedRobot ? ` for robot "${selectedRobot.name}" (${selectedRobot.id})` : "";
-      setActionSuccess(`Successfully activated "${mode.name}" (${mode.short_name})${targetLabel}.`);
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch("/api/admin/robots", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          robotId: selectedRobot.id,
+          knowledgeModeId: mode.mode_id,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || data.error || "Failed to assign knowledge mode to robot.");
+      }
+
+      setActionSuccess(
+        `Successfully activated "${mode.name}" (${mode.short_name}) for robot "${selectedRobot.name}" (${selectedRobot.id}).`
+      );
       setTimeout(() => setActionSuccess(null), 5000);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to activate knowledge mode");
@@ -425,6 +415,19 @@ export function KnowledgeBasePageContent() {
         </motion.div>
       )}
 
+      {selectedRobot && !activeMode && !modesLoading && (
+        <div className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-amber-300 bg-amber-50/70 p-5">
+          <AlertCircle className="size-6 shrink-0 text-amber-600" />
+          <div>
+            <h2 className="text-base font-bold text-amber-900">No Active Mode</h2>
+            <p className="text-xs text-amber-800">
+              Robot &quot;{selectedRobot.name}&quot; ({selectedRobot.id}) has no institution knowledge
+              mode. Activate a compatible mode below.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Tabs & Search Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-white/90 p-3 shadow-sm backdrop-blur-md">
         {/* Category Navigation Tabs */}
@@ -520,13 +523,10 @@ export function KnowledgeBasePageContent() {
       ) : (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
           {filteredModes.map((mode) => {
-            const isActive = mode.mode_id === activeModeId;
+            const cardState = getModeCardState(selectedRobot, mode, modes);
+            const isActive = cardState === "active";
             const isActivating = activatingId === mode.mode_id;
-            const isAssignedToSelectedRobot = selectedRobot?.knowledgeModeId === mode.mode_id;
-            const isCompatible =
-              !selectedRobot ||
-              (selectedRobot.category === "institution" && mode.category === "university") ||
-              (selectedRobot.category === "healthcare" && mode.category === "hospital");
+            const isAssignedToAnyRobot = robots.some((r) => r.knowledgeModeId === mode.mode_id);
 
             return (
               <motion.div
@@ -637,7 +637,7 @@ export function KnowledgeBasePageContent() {
                     )}
 
                     {/* Delete Custom Mode */}
-                    {!mode.is_builtin && role === "admin" && !isActive && (
+                    {!mode.is_builtin && role === "admin" && !isAssignedToAnyRobot && (
                       <button
                         type="button"
                         onClick={() => setDeletingMode(mode)}
@@ -651,39 +651,34 @@ export function KnowledgeBasePageContent() {
 
                   {/* Activate / Assign Mode Button */}
                   <div>
-                    {isAssignedToSelectedRobot ? (
+                    {cardState === "active" ? (
                       <span className="flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200">
                         <CheckCircle2 className="size-3.5 text-emerald-600" />
-                        Assigned
+                        Active Mode
                       </span>
-                    ) : !isCompatible ? (
+                    ) : cardState === "incompatible" ? (
                       <span
                         className="inline-flex items-center text-[11px] font-semibold text-slate-400 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200"
                         title={`Incompatible with ${selectedRobot?.category} robot`}
                       >
                         Incompatible
                       </span>
-                    ) : isActive ? (
-                      <span className="flex items-center gap-1 text-xs font-bold text-emerald-700">
-                        <CheckCircle2 className="size-4 text-emerald-600" />
-                        Active
-                      </span>
-                    ) : (
+                    ) : cardState === "no-robot" ? null : (
                       <button
                         type="button"
                         onClick={() => handleActivate(mode)}
-                        disabled={isActivating}
+                        disabled={activatingId !== null}
                         className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-sky-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition hover:from-sky-600 hover:to-sky-700 disabled:opacity-60"
                       >
                         {isActivating ? (
                           <>
                             <RefreshCw className="size-3.5 animate-spin" />
-                            Activating...
+                            Saving...
                           </>
                         ) : (
                           <>
                             <Radio className="size-3.5" />
-                            {selectedRobot ? "Assign to Robot" : "Activate Mode"}
+                            {cardState === "change" ? "Change Mode" : "Activate Mode"}
                           </>
                         )}
                       </button>

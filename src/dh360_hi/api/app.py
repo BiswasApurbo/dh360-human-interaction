@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
@@ -34,6 +35,8 @@ from dh360_hi.contracts.errors import ApplicationError
 from dh360_hi.contracts.integration import AuthorizationUpdatedIntegrationEvent
 from dh360_hi.edge.authorization_controller import AuthorizationController
 from dh360_hi.edge.heartbeat import EdgeHeartbeatClient
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from dh360_hi.application.dialogue_coordinator import DialogueCoordinator
