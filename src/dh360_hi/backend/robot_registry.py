@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -128,6 +129,26 @@ class RobotRegistry:
         self._active_robot: RobotRecord | None = None
         self._cache_mtime: float = 0.0
         self._firestore_watch: Any | None = None
+        self._change_listeners: list[Callable[[RobotRecord], None]] = []
+
+    def add_change_listener(self, callback: Callable[[RobotRecord], None]) -> None:
+        """Invoke ``callback`` whenever the active robot record is (re)applied."""
+        if callback not in self._change_listeners:
+            self._change_listeners.append(callback)
+
+    def remove_change_listener(self, callback: Callable[[RobotRecord], None]) -> None:
+        """Remove a previously registered change listener."""
+        if callback in self._change_listeners:
+            self._change_listeners.remove(callback)
+
+    def _set_current(self, record: RobotRecord) -> None:
+        """Single point where the active record changes, so listeners cannot miss updates."""
+        self._active_robot = record
+        for callback in list(self._change_listeners):
+            try:
+                callback(record)
+            except Exception:
+                logger.exception("RobotRegistry change listener failed")
 
     @classmethod
     def get_instance(cls) -> RobotRegistry:
@@ -252,7 +273,7 @@ class RobotRegistry:
                 status="unprovisioned",
                 last_synced=datetime.now(UTC).isoformat(),
             )
-            self._active_robot = record
+            self._set_current(record)
             return record
 
         # 1. Attempt Firestore live lookup if credentials / client available
@@ -281,7 +302,7 @@ class RobotRegistry:
                     raw_data["id"] = target_id
                     record = RobotRecord.from_dict(raw_data)
                     self._save_cached_config(record)
-                    self._active_robot = record
+                    self._set_current(record)
                     logger.info(
                         "Resolved authoritative robot config from Firestore for '%s': %s",
                         target_id,
@@ -307,7 +328,7 @@ class RobotRegistry:
                 target_id,
                 cached,
             )
-            self._active_robot = cached
+            self._set_current(cached)
             return cached
 
         # 3. Safe bootstrap default if brand new deployment
@@ -321,7 +342,7 @@ class RobotRegistry:
             last_synced=datetime.now(UTC).isoformat(),
         )
         self._save_cached_config(bootstrap)
-        self._active_robot = bootstrap
+        self._set_current(bootstrap)
         return bootstrap
 
     def get_active_robot(self) -> RobotRecord:
@@ -334,7 +355,7 @@ class RobotRegistry:
                 if mtime > self._cache_mtime:
                     cached = self._load_cached_config(self.resolve_local_robot_id())
                     if cached is not None:
-                        self._active_robot = cached
+                        self._set_current(cached)
                         self._cache_mtime = mtime
         except Exception:
             pass
@@ -345,7 +366,7 @@ class RobotRegistry:
 
     def set_active_robot(self, record: RobotRecord) -> None:
         """Directly update the active robot record (for tests or dynamic reconfiguration)."""
-        self._active_robot = record
+        self._set_current(record)
         self._save_cached_config(record)
 
     def start_firestore_listener(self) -> None:
@@ -378,7 +399,7 @@ class RobotRegistry:
                         raw_data["id"] = target_id
                         rec = RobotRecord.from_dict(raw_data)
                         self._save_cached_config(rec)
-                        self._active_robot = rec
+                        self._set_current(rec)
                         logger.info(
                             "Real-time Firestore update received for robot '%s': %s",
                             target_id,

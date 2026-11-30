@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -100,10 +100,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if auth_ctrl is not None and service is not None:
         service.authorization_controller = auth_ctrl
 
+    def _on_robot_change(record: Any) -> None:
+        coord = getattr(app.state, "dialogue_coordinator", None)
+        sync = getattr(coord, "sync_robot_assignment", None)
+        if callable(sync):
+            sync(record)
+            return
+        knowledge = getattr(app.state, "knowledge_service", None)
+        apply = getattr(knowledge, "apply_robot_assignment", None)
+        if callable(apply):
+            apply(record)
+
     try:
         from dh360_hi.backend.robot_registry import RobotRegistry
 
-        RobotRegistry.get_instance().start_firestore_listener()
+        registry = RobotRegistry.get_instance()
+        registry.add_change_listener(_on_robot_change)
+        _on_robot_change(registry.get_active_robot())
+        registry.start_firestore_listener()
     except Exception as exc:
         logger.debug("Could not start RobotRegistry Firestore listener: %s", exc)
 
@@ -130,6 +144,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         with suppress(Exception):
             from dh360_hi.backend.robot_registry import RobotRegistry
 
+            RobotRegistry.get_instance().remove_change_listener(_on_robot_change)
             RobotRegistry.get_instance().stop_firestore_listener()
 
         # Stop EdgeHeartbeatClient
