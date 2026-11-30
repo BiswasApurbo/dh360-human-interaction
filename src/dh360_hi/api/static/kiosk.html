@@ -483,7 +483,7 @@
   <div class="status-container">
     <div class="status-header">
       <div class="robot-meta">
-        <span class="badge badge-robot" id="badge-robot-id">KB001</span>
+        <span class="badge badge-robot" id="badge-robot-id">কেবিকন</span>
         <span class="badge badge-mode" id="badge-mode">Institution</span>
         <span class="badge badge-auth-guest" id="badge-auth">👤 Guest</span>
       </div>
@@ -618,12 +618,13 @@
         robotBadge.style.backgroundColor = "rgba(239, 68, 68, 0.5)";
         robotBadge.style.borderColor = "rgba(239, 68, 68, 0.8)";
       } else {
-        robotBadge.textContent = currentState.robot_id;
+        robotBadge.textContent = "কেবিকন";
         robotBadge.style.backgroundColor = "rgba(14, 165, 233, 0.25)";
         robotBadge.style.borderColor = "rgba(56, 189, 248, 0.5)";
       }
       const modeEl = document.getElementById("badge-mode");
-      const isHealthcare = (currentState.category === "healthcare" || currentState.mode === "healthcare");
+      const normCat = (currentState.category || "").toLowerCase();
+      const isHealthcare = normCat === "healthcare" || (normCat !== "institution" && (currentState.mode === "healthcare" || currentState.mode === "clinic"));
       modeEl.textContent = isHealthcare ? s.categoryHealthcare : s.categoryInstitution;
 
       // Update Auth badge

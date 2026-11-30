@@ -55,10 +55,12 @@ export async function POST(request: Request) {
       success: true,
       timestamp: new Date().toISOString(),
       robotId: robotId || "Kb-001",
+      name: "কেবিকন",
       tenant: "Salute",
       tenantName: "Salute",
       tenantId: "F1M7Ed8CXUNo7KIXLao5aZTuRN02",
       mode: "education",
+      category: "institution",
       language: "bn",
     });
   }
@@ -169,18 +171,23 @@ export async function POST(request: Request) {
     const authoritativeTenantId =
       currentData.assignedAdminId || currentData.tenant_id || "F1M7Ed8CXUNo7KIXLao5aZTuRN02";
 
+    const authoritativeCategory =
+      currentData.category || (currentData.mode === "healthcare" ? "healthcare" : "institution");
+
     // Return the latest robot configuration for edge state synchronization
     return NextResponse.json({
       success: true,
       timestamp: now,
       robotId,
-      name: currentData.name || robotId,
+      name: "কেবিকন",
       tenant: authoritativeTenantName,
       tenantName: authoritativeTenantName,
       tenantId: authoritativeTenantId,
       config: currentData.config || {},
-      mode: currentData.mode || "education",
+      mode: currentData.mode || (authoritativeCategory === "healthcare" ? "healthcare" : "education"),
+      category: authoritativeCategory,
       language: currentData.language || "bn",
+      knowledgeModeId: currentData.knowledgeModeId || null,
       knowledgeBaseId: currentData.knowledgeBaseId || null,
     });
   } catch (err: unknown) {

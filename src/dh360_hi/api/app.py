@@ -100,17 +100,38 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if auth_ctrl is not None and service is not None:
         service.authorization_controller = auth_ctrl
 
+    try:
+        from dh360_hi.backend.robot_registry import RobotRegistry
+
+        RobotRegistry.get_instance().start_firestore_listener()
+    except Exception as exc:
+        logger.debug("Could not start RobotRegistry Firestore listener: %s", exc)
+
     hb_client: EdgeHeartbeatClient | None = None
     if os.environ.get("DISABLE_EDGE_HEARTBEAT") != "1" and not getattr(
         app.state, "_test_mode", False
     ):
-        hb_client = EdgeHeartbeatClient()
+        def _on_hb_config(synced_data: dict[str, Any]) -> None:
+            try:
+                from dh360_hi.backend.robot_registry import RobotRecord, RobotRegistry
+
+                rec = RobotRecord.from_dict(synced_data)
+                RobotRegistry.get_instance().set_active_robot(rec)
+            except Exception as e:
+                logger.debug("Error applying heartbeat synced config: %s", e)
+
+        hb_client = EdgeHeartbeatClient(on_config_synced=_on_hb_config)
         hb_client.start()
         app.state.heartbeat_client = hb_client
 
     try:
         yield
     finally:
+        with suppress(Exception):
+            from dh360_hi.backend.robot_registry import RobotRegistry
+
+            RobotRegistry.get_instance().stop_firestore_listener()
+
         # Stop EdgeHeartbeatClient
         hb: EdgeHeartbeatClient | None = getattr(app.state, "heartbeat_client", None)
         if hb is not None:
