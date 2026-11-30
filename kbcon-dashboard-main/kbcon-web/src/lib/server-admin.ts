@@ -87,6 +87,9 @@ function resolveServiceAccount(): Record<string, unknown> | null {
 }
 
 export function hasServerAdminCredentials(): boolean {
+  if (process.env.MOCK_FORWARD_BACKEND === "true") {
+    return false;
+  }
   return resolveServiceAccount() !== null;
 }
 

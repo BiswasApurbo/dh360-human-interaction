@@ -422,6 +422,24 @@ async def patch_robot(
             updates["mode"] = "education"
             updates["type"] = "Education"
 
+    if "category" in payload:
+        raw_cat = str(payload["category"]).strip().lower()
+        if raw_cat in ("institution", "healthcare"):
+            updates["category"] = raw_cat
+            updates["mode"] = "healthcare" if raw_cat == "healthcare" else "education"
+            updates["type"] = "Health" if raw_cat == "healthcare" else "Education"
+            # Clear incompatible existing knowledgeModeId
+            curr_data = doc_snap.to_dict() or {}
+            curr_k_mode = curr_data.get("knowledgeModeId") or curr_data.get("knowledge_mode_id")
+            if curr_k_mode and "knowledgeModeId" not in payload:
+                if raw_cat == "institution" and str(curr_k_mode).startswith("hosp-"):
+                    updates["knowledgeModeId"] = None
+                elif raw_cat == "healthcare" and str(curr_k_mode).startswith("univ-"):
+                    updates["knowledgeModeId"] = None
+
+    if "knowledgeModeId" in payload:
+        updates["knowledgeModeId"] = payload["knowledgeModeId"]
+
     if "language" in payload:
         raw_lang = str(payload["language"]).strip().lower()
         if raw_lang in ("en", "english"):
