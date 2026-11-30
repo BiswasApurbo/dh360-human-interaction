@@ -399,6 +399,8 @@ class PublicFact:
     institution_type: str = "general"
     tenant_id: str | None = None
     robot_id: str | None = None
+    mode_id: str | None = None
+    item_id: str | None = None
 
     def get_question(self, language: SupportedLanguage) -> str:
         """Return question in requested language with fallback."""
@@ -451,6 +453,7 @@ class KnowledgeService:
         csv_path: Path | str | None = None,
         institution_type: str | None = None,
         institution_name: str | None = None,
+        knowledge_mode_id: str | None = None,
     ) -> None:
         self._person_service = person_service
         self._io_lock = threading.Lock()
@@ -492,16 +495,33 @@ class KnowledgeService:
 
         self._public_facts: list[PublicFact] = []
 
-        # Resolve persistent institution settings
+        # Resolve persistent institution settings and knowledge mode
         resolved_type = institution_type
         resolved_name = institution_name
+        resolved_mode = knowledge_mode_id
+
         if self._person_service is not None:
+            repo = getattr(self._person_service, "repository", None) or getattr(
+                self._person_service, "_repository", None
+            )
+            if repo is not None and hasattr(repo, "ensure_builtin_knowledge_seeded"):
+                with contextlib.suppress(Exception):
+                    repo.ensure_builtin_knowledge_seeded()
+
+            if resolved_mode is None:
+                try:
+                    val = self._person_service.get_setting("knowledge_mode_id")
+                    resolved_mode = val if isinstance(val, str) else None
+                except Exception:
+                    resolved_mode = None
+
             if resolved_type is None:
                 try:
                     val = self._person_service.get_setting("institution_type")
                     resolved_type = val if isinstance(val, str) else None
                 except Exception:
                     resolved_type = None
+
             if resolved_name is None:
                 try:
                     val = self._person_service.get_setting("institution_name")
@@ -509,6 +529,23 @@ class KnowledgeService:
                 except Exception:
                     resolved_name = None
 
+        if resolved_mode is None:
+            resolved_mode = (
+                "hosp-square"
+                if resolved_type in ("clinic", "hospital", "healthcare", "medical")
+                else "univ-ewu"
+            )
+
+        from dh360_hi.backend.institution_profiles import BUILTIN_MODE_MAP
+
+        if resolved_mode in BUILTIN_MODE_MAP:
+            b_mode = BUILTIN_MODE_MAP[resolved_mode]
+            if not resolved_type:
+                resolved_type = b_mode.category
+            if not resolved_name:
+                resolved_name = b_mode.name
+
+        self._active_mode_id: str | None = resolved_mode
         self._institution_type = self._normalize_institution_type(
             resolved_type if isinstance(resolved_type, str) else "university"
         )
@@ -536,16 +573,61 @@ class KnowledgeService:
         """Configured institution name string."""
         return self._institution_name
 
+    @property
+    def active_mode_id(self) -> str | None:
+        """Active institution knowledge mode ID."""
+        return self._active_mode_id
+
     def set_institution(self, institution_type: str, institution_name: str = "") -> None:
         """Update active institution configuration, persist to database, and reload knowledge."""
         self._institution_type = self._normalize_institution_type(institution_type)
         self._institution_name = (institution_name or "").strip()
+        if self._institution_type == "clinic" and (
+            not self._active_mode_id or self._active_mode_id.startswith("univ-")
+        ):
+            self._active_mode_id = "hosp-square"
+        elif self._institution_type == "university" and (
+            not self._active_mode_id or self._active_mode_id.startswith("hosp-")
+        ):
+            self._active_mode_id = "univ-ewu"
         if self._person_service is not None:
             try:
                 self._person_service.set_setting("institution_type", self._institution_type)
                 self._person_service.set_setting("institution_name", self._institution_name)
+                if self._active_mode_id:
+                    self._person_service.set_setting("knowledge_mode_id", self._active_mode_id)
             except Exception:
                 logger.exception("Failed to persist institution settings to repository")
+        self.reload()
+
+    def set_knowledge_mode(self, mode_id: str) -> None:
+        """Set active institution knowledge mode, update persona details, persist, and reload."""
+        cleaned_id = mode_id.strip()
+        from dh360_hi.backend.institution_profiles import BUILTIN_MODE_MAP
+
+        mode_record = None
+        repo = getattr(self._person_service, "repository", None) or getattr(
+            self._person_service, "_repository", None
+        )
+        if repo is not None and hasattr(repo, "get_knowledge_mode"):
+            mode_record = repo.get_knowledge_mode(cleaned_id)
+
+        if mode_record is None and cleaned_id in BUILTIN_MODE_MAP:
+            mode_record = BUILTIN_MODE_MAP[cleaned_id]
+
+        self._active_mode_id = cleaned_id
+        if mode_record is not None:
+            self._institution_type = self._normalize_institution_type(mode_record.category)
+            self._institution_name = mode_record.name
+
+        if self._person_service is not None:
+            try:
+                self._person_service.set_setting("knowledge_mode_id", self._active_mode_id)
+                self._person_service.set_setting("institution_type", self._institution_type)
+                self._person_service.set_setting("institution_name", self._institution_name)
+            except Exception:
+                logger.exception("Failed to persist knowledge mode settings to repository")
+
         self.reload()
 
     def _ensure_storage_ready(self, for_write: bool = False) -> None:
@@ -569,60 +651,109 @@ class KnowledgeService:
                 logger.warning("Failed to copy packaged knowledge template to %s", self._csv_path)
 
     def _load_public_facts_unlocked(self) -> None:
-        """Load public institutional facts from the CSV file (must hold _io_lock)."""
+        """Load public institutional facts from repository (or CSV fallback)."""
         self._public_facts.clear()
-        self._ensure_storage_ready(for_write=False)
-        if not self._csv_path.exists():
-            logger.warning("Knowledge CSV file not found at: %s", self._csv_path)
-            return
 
-        try:
-            with open(self._csv_path, encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    if not row:
-                        continue
-                    q_en = row.get("Question (English)", "").strip()
-                    a_en = row.get("Answer (English)", "").strip()
-                    q_bn = row.get("প্রশ্ন (বাংলা)", "").strip()
-                    a_bn = row.get("উত্তর (বাংলা)", "").strip()
+        # 1. Attempt loading from SQLite repository if available
+        repo = getattr(self._person_service, "repository", None) or getattr(
+            self._person_service, "_repository", None
+        )
 
-                    row_type = (row.get("Institution Type") or "").strip().lower()
-                    if not row_type:
-                        row_type = "university"
-                    elif row_type in ("clinic", "hospital", "healthcare", "medical"):
-                        row_type = "clinic"
-                    elif row_type in ("university", "campus", "academic", "education"):
-                        row_type = "university"
+        loaded_from_repo = False
+        if repo is not None and hasattr(repo, "list_knowledge_items"):
+            try:
+                if hasattr(repo, "ensure_builtin_knowledge_seeded"):
+                    repo.ensure_builtin_knowledge_seeded()
 
-                    row_tenant = (row.get("tenant_id") or "").strip() or None
-                    row_robot = (row.get("robot_id") or "").strip() or None
+                db_items = repo.list_knowledge_items(
+                    mode_id=self._active_mode_id, include_general=True
+                )
+                if not db_items and self._active_mode_id:
+                    from dh360_hi.backend.institution_profiles import BUILTIN_KNOWLEDGE_ITEMS
 
-                    # Only include rows that have at least one valid question and answer
-                    # and match active institution type or general facts
-                    if ((q_en and a_en) or (q_bn and a_bn)) and row_type in (
-                        "general",
-                        self._institution_type,
-                    ):
+                    db_items = [
+                        it for it in BUILTIN_KNOWLEDGE_ITEMS if it.mode_id == self._active_mode_id
+                    ]
+
+                if db_items:
+                    for it in db_items:
                         self._public_facts.append(
                             PublicFact(
-                                question_en=q_en,
-                                answer_en=a_en,
-                                question_bn=q_bn,
-                                answer_bn=a_bn,
-                                institution_type=row_type,
-                                tenant_id=row_tenant,
-                                robot_id=row_robot,
+                                question_en=it.question_en,
+                                answer_en=it.answer_en,
+                                question_bn=it.question_bn,
+                                answer_bn=it.answer_bn,
+                                institution_type=self._institution_type,
+                                tenant_id=it.tenant_id,
+                                robot_id=it.robot_id,
+                                mode_id=it.mode_id,
+                                item_id=it.item_id,
                             )
                         )
-            logger.info(
-                "Loaded %d public facts for mode '%s' from %s",
-                len(self._public_facts),
-                self._institution_type,
-                self._csv_path,
-            )
-        except Exception:
-            logger.exception("Failed to load knowledge CSV from %s", self._csv_path)
+                    loaded_from_repo = True
+                    logger.info(
+                        "Loaded %d public facts for mode '%s' from repository",
+                        len(self._public_facts),
+                        self._active_mode_id,
+                    )
+            except Exception:
+                logger.exception("Failed to load knowledge facts from repository")
+
+        # 2. If not loaded from repository, load from CSV
+        if not loaded_from_repo:
+            self._ensure_storage_ready(for_write=False)
+            if self._csv_path.exists():
+                try:
+                    with open(self._csv_path, encoding="utf-8-sig") as f:
+                        reader = csv.DictReader(f)
+                        for row in reader:
+                            if not row:
+                                continue
+                            q_en = row.get("Question (English)", "").strip()
+                            a_en = row.get("Answer (English)", "").strip()
+                            q_bn = row.get("প্রশ্ন (বাংলা)", "").strip()
+                            a_bn = row.get("উত্তর (বাংলা)", "").strip()
+
+                            row_type = (row.get("Institution Type") or "").strip().lower()
+                            if not row_type:
+                                row_type = "university"
+                            elif row_type in ("clinic", "hospital", "healthcare", "medical"):
+                                row_type = "clinic"
+                            elif row_type in ("university", "campus", "academic", "education"):
+                                row_type = "university"
+
+                            row_tenant = (row.get("tenant_id") or "").strip() or None
+                            row_robot = (row.get("robot_id") or "").strip() or None
+                            row_mode = (
+                                (row.get("mode_id") or row.get("knowledge_mode_id") or "").strip()
+                                or None
+                            )
+
+                            if ((q_en and a_en) or (q_bn and a_bn)) and (
+                                (row_mode and row_mode == self._active_mode_id)
+                                or (not row_mode and row_type in ("general", self._institution_type))
+                            ):
+                                self._public_facts.append(
+                                    PublicFact(
+                                        question_en=q_en,
+                                        answer_en=a_en,
+                                        question_bn=q_bn,
+                                        answer_bn=a_bn,
+                                        institution_type=row_type,
+                                        tenant_id=row_tenant,
+                                        robot_id=row_robot,
+                                        mode_id=row_mode or self._active_mode_id,
+                                        item_id=row.get("id"),
+                                    )
+                                )
+                    logger.info(
+                        "Loaded %d public facts for mode '%s' from %s",
+                        len(self._public_facts),
+                        self._institution_type,
+                        self._csv_path,
+                    )
+                except Exception:
+                    logger.exception("Failed to load knowledge CSV from %s", self._csv_path)
 
     def _load_public_facts(self) -> None:
         """Thread-safe public facts loader."""
@@ -1109,6 +1240,13 @@ class KnowledgeService:
                 continue
             if fact.tenant_id and not tenant_id:
                 continue
+            # Mode isolation:
+            if (
+                self._active_mode_id
+                and fact.mode_id
+                and fact.mode_id not in (self._active_mode_id, "general")
+            ):
+                continue
             # Tokenize meaningful text fields of the fact
             fact_tokens = (
                 _tokenize(fact.question_en, filter_stop_words=True)
@@ -1367,7 +1505,8 @@ class KnowledgeService:
             query, language=language, tenant_id=tenant_id, robot_id=robot_id
         )
         if public_facts:
-            header = "প্রাতিষ্ঠানিক তথ্য:" if language == "bn" else "Institutional Facts:"
+            inst_note = f" ({self._institution_name})" if self._institution_name else ""
+            header = f"প্রাতিষ্ঠানিক তথ্য:{inst_note}" if language == "bn" else f"Institutional Facts:{inst_note}"
             context_blocks.append(f"{header}\n" + "\n---\n".join(public_facts))
 
         # 2. Privileged context (only if explicitly authorized and relevant)

@@ -17,6 +17,8 @@ from dh360_hi.backend.exceptions import (
 from dh360_hi.backend.models import (
     ConsentStatus,
     EmbeddingRecord,
+    KnowledgeItemRecord,
+    KnowledgeModeRecord,
     PersonRecord,
     PersonStatus,
     validate_uuid,
@@ -127,6 +129,65 @@ class BasePersonRepository(ABC):
         tenant_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Retrieve chronological consent audit logs for a person."""
+
+    @abstractmethod
+    def list_knowledge_modes(
+        self,
+        category: str | None = None,
+        status: str | None = None,
+    ) -> list[KnowledgeModeRecord]:
+        """List knowledge modes with optional category and status filtering."""
+
+    @abstractmethod
+    def get_knowledge_mode(self, mode_id: str) -> KnowledgeModeRecord | None:
+        """Get a single knowledge mode by ID."""
+
+    @abstractmethod
+    def create_knowledge_mode(self, mode: KnowledgeModeRecord) -> KnowledgeModeRecord:
+        """Create a new knowledge mode."""
+
+    @abstractmethod
+    def update_knowledge_mode(self, mode: KnowledgeModeRecord) -> KnowledgeModeRecord:
+        """Update an existing knowledge mode."""
+
+    @abstractmethod
+    def delete_knowledge_mode(self, mode_id: str) -> bool:
+        """Delete a knowledge mode and its associated items."""
+
+    @abstractmethod
+    def list_knowledge_items(
+        self,
+        mode_id: str | None = None,
+        query: str | None = None,
+        tenant_id: str | None = None,
+        robot_id: str | None = None,
+        include_general: bool = False,
+    ) -> list[KnowledgeItemRecord]:
+        """List knowledge items with optional mode, search query, and scoping."""
+
+    @abstractmethod
+    def get_knowledge_item(self, item_id: str) -> KnowledgeItemRecord | None:
+        """Get a single knowledge item by ID."""
+
+    @abstractmethod
+    def create_knowledge_item(self, item: KnowledgeItemRecord) -> KnowledgeItemRecord:
+        """Create a new knowledge item."""
+
+    @abstractmethod
+    def update_knowledge_item(self, item: KnowledgeItemRecord) -> KnowledgeItemRecord:
+        """Update an existing knowledge item."""
+
+    @abstractmethod
+    def delete_knowledge_item(self, item_id: str) -> bool:
+        """Delete a knowledge item by ID."""
+
+    @abstractmethod
+    def count_knowledge_items(self, mode_id: str | None = None) -> int:
+        """Count knowledge items in a mode or overall."""
+
+    @abstractmethod
+    def count_items_by_mode(self) -> dict[str, int]:
+        """Return a mapping of mode_id to count of knowledge items."""
 
 
 class SQLitePersonRepository(BasePersonRepository):
@@ -645,3 +706,299 @@ class SQLitePersonRepository(BasePersonRepository):
                 }
                 for r in rows
             ]
+
+    def list_knowledge_modes(
+        self,
+        category: str | None = None,
+        status: str | None = None,
+    ) -> list[KnowledgeModeRecord]:
+        """List knowledge modes with optional category and status filtering."""
+        sql = "SELECT mode_id, name, short_name, category, description, location, status, is_builtin, logo_url, created_at, updated_at FROM knowledge_modes WHERE 1=1"
+        params: list[Any] = []
+        if category:
+            sql += " AND category = ?"
+            params.append(category.strip().lower())
+        if status:
+            sql += " AND status = ?"
+            params.append(status.strip().lower())
+        sql += " ORDER BY is_builtin DESC, name ASC;"
+
+        with self._db.readonly_cursor() as cur:
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+            return [
+                KnowledgeModeRecord(
+                    mode_id=r[0],
+                    name=r[1],
+                    short_name=r[2],
+                    category=r[3],
+                    description=r[4] or "",
+                    location=r[5] or "",
+                    status=r[6] or "active",
+                    is_builtin=bool(r[7]),
+                    logo_url=r[8],
+                    created_at=r[9],
+                    updated_at=r[10],
+                )
+                for r in rows
+            ]
+
+    def get_knowledge_mode(self, mode_id: str) -> KnowledgeModeRecord | None:
+        """Get a single knowledge mode by ID."""
+        sql = "SELECT mode_id, name, short_name, category, description, location, status, is_builtin, logo_url, created_at, updated_at FROM knowledge_modes WHERE mode_id = ?;"
+        with self._db.readonly_cursor() as cur:
+            cur.execute(sql, (mode_id,))
+            r = cur.fetchone()
+            if not r:
+                return None
+            return KnowledgeModeRecord(
+                mode_id=r[0],
+                name=r[1],
+                short_name=r[2],
+                category=r[3],
+                description=r[4] or "",
+                location=r[5] or "",
+                status=r[6] or "active",
+                is_builtin=bool(r[7]),
+                logo_url=r[8],
+                created_at=r[9],
+                updated_at=r[10],
+            )
+
+    def create_knowledge_mode(self, mode: KnowledgeModeRecord) -> KnowledgeModeRecord:
+        """Create a new knowledge mode."""
+        sql = """
+        INSERT INTO knowledge_modes (mode_id, name, short_name, category, description, location, status, is_builtin, logo_url, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        with self._db.transaction() as cur:
+            cur.execute(
+                sql,
+                (
+                    mode.mode_id,
+                    mode.name,
+                    mode.short_name,
+                    mode.category,
+                    mode.description,
+                    mode.location,
+                    mode.status,
+                    1 if mode.is_builtin else 0,
+                    mode.logo_url,
+                    mode.created_at,
+                    mode.updated_at,
+                ),
+            )
+        return mode
+
+    def update_knowledge_mode(self, mode: KnowledgeModeRecord) -> KnowledgeModeRecord:
+        """Update an existing knowledge mode."""
+        sql = """
+        UPDATE knowledge_modes
+        SET name = ?, short_name = ?, category = ?, description = ?, location = ?, status = ?, logo_url = ?, updated_at = ?
+        WHERE mode_id = ?;
+        """
+        with self._db.transaction() as cur:
+            cur.execute(
+                sql,
+                (
+                    mode.name,
+                    mode.short_name,
+                    mode.category,
+                    mode.description,
+                    mode.location,
+                    mode.status,
+                    mode.logo_url,
+                    mode.updated_at,
+                    mode.mode_id,
+                ),
+            )
+        return mode
+
+    def delete_knowledge_mode(self, mode_id: str) -> bool:
+        """Delete a knowledge mode and its associated items."""
+        sql = "DELETE FROM knowledge_modes WHERE mode_id = ?;"
+        with self._db.transaction() as cur:
+            cur.execute(sql, (mode_id,))
+            return cur.rowcount > 0
+
+    def list_knowledge_items(
+        self,
+        mode_id: str | None = None,
+        query: str | None = None,
+        tenant_id: str | None = None,
+        robot_id: str | None = None,
+        include_general: bool = False,
+    ) -> list[KnowledgeItemRecord]:
+        """List knowledge items with optional mode, search query, and scoping."""
+        sql = """
+        SELECT item_id, mode_id, question_en, answer_en, question_bn, answer_bn,
+               category, tenant_id, robot_id, created_at, updated_at
+        FROM knowledge_items
+        WHERE 1=1
+        """
+        params: list[Any] = []
+        if mode_id:
+            if include_general:
+                sql += " AND (mode_id = ? OR mode_id = 'general' OR mode_id IS NULL)"
+            else:
+                sql += " AND mode_id = ?"
+            params.append(mode_id)
+        if tenant_id:
+            sql += " AND (tenant_id IS NULL OR tenant_id = ?)"
+            params.append(tenant_id)
+        if robot_id:
+            sql += " AND (robot_id IS NULL OR robot_id = ?)"
+            params.append(robot_id)
+        if query and query.strip():
+            q_like = f"%{query.strip().lower()}%"
+            sql += " AND (LOWER(question_en) LIKE ? OR LOWER(answer_en) LIKE ? OR LOWER(question_bn) LIKE ? OR LOWER(answer_bn) LIKE ?)"
+            params.extend([q_like, q_like, q_like, q_like])
+        sql += " ORDER BY created_at ASC;"
+
+        with self._db.readonly_cursor() as cur:
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+            return [
+                KnowledgeItemRecord(
+                    item_id=r[0],
+                    mode_id=r[1],
+                    question_en=r[2] or "",
+                    answer_en=r[3] or "",
+                    question_bn=r[4] or "",
+                    answer_bn=r[5] or "",
+                    category=r[6] or "general",
+                    tenant_id=r[7],
+                    robot_id=r[8],
+                    created_at=r[9],
+                    updated_at=r[10],
+                )
+                for r in rows
+            ]
+
+    def get_knowledge_item(self, item_id: str) -> KnowledgeItemRecord | None:
+        """Get a single knowledge item by ID."""
+        sql = """
+        SELECT item_id, mode_id, question_en, answer_en, question_bn, answer_bn,
+               category, tenant_id, robot_id, created_at, updated_at
+        FROM knowledge_items
+        WHERE item_id = ?;
+        """
+        with self._db.readonly_cursor() as cur:
+            cur.execute(sql, (item_id,))
+            r = cur.fetchone()
+            if not r:
+                return None
+            return KnowledgeItemRecord(
+                item_id=r[0],
+                mode_id=r[1],
+                question_en=r[2] or "",
+                answer_en=r[3] or "",
+                question_bn=r[4] or "",
+                answer_bn=r[5] or "",
+                category=r[6] or "general",
+                tenant_id=r[7],
+                robot_id=r[8],
+                created_at=r[9],
+                updated_at=r[10],
+            )
+
+    def create_knowledge_item(self, item: KnowledgeItemRecord) -> KnowledgeItemRecord:
+        """Create a new knowledge item."""
+        sql = """
+        INSERT INTO knowledge_items (item_id, mode_id, question_en, answer_en, question_bn, answer_bn, category, tenant_id, robot_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        with self._db.transaction() as cur:
+            cur.execute(
+                sql,
+                (
+                    item.item_id,
+                    item.mode_id,
+                    item.question_en,
+                    item.answer_en,
+                    item.question_bn,
+                    item.answer_bn,
+                    item.category,
+                    item.tenant_id,
+                    item.robot_id,
+                    item.created_at,
+                    item.updated_at,
+                ),
+            )
+        return item
+
+    def update_knowledge_item(self, item: KnowledgeItemRecord) -> KnowledgeItemRecord:
+        """Update an existing knowledge item."""
+        sql = """
+        UPDATE knowledge_items
+        SET question_en = ?, answer_en = ?, question_bn = ?, answer_bn = ?, category = ?, tenant_id = ?, robot_id = ?, updated_at = ?
+        WHERE item_id = ?;
+        """
+        with self._db.transaction() as cur:
+            cur.execute(
+                sql,
+                (
+                    item.question_en,
+                    item.answer_en,
+                    item.question_bn,
+                    item.answer_bn,
+                    item.category,
+                    item.tenant_id,
+                    item.robot_id,
+                    item.updated_at,
+                    item.item_id,
+                ),
+            )
+        return item
+
+    def delete_knowledge_item(self, item_id: str) -> bool:
+        """Delete a knowledge item by ID."""
+        sql = "DELETE FROM knowledge_items WHERE item_id = ?;"
+        with self._db.transaction() as cur:
+            cur.execute(sql, (item_id,))
+            return cur.rowcount > 0
+
+    def count_knowledge_items(self, mode_id: str | None = None) -> int:
+        """Count knowledge items in a mode or overall."""
+        if mode_id:
+            sql = "SELECT COUNT(*) FROM knowledge_items WHERE mode_id = ?;"
+            params = (mode_id,)
+        else:
+            sql = "SELECT COUNT(*) FROM knowledge_items;"
+            params = ()
+        with self._db.readonly_cursor() as cur:
+            cur.execute(sql, params)
+            row = cur.fetchone()
+            return int(row[0]) if row and row[0] is not None else 0
+
+    def count_items_by_mode(self) -> dict[str, int]:
+        """Return a mapping of mode_id to count of knowledge items."""
+        sql = "SELECT mode_id, COUNT(*) FROM knowledge_items GROUP BY mode_id;"
+        with self._db.readonly_cursor() as cur:
+            cur.execute(sql)
+            return {str(row[0]): int(row[1]) for row in cur.fetchall() if row and row[0]}
+
+    def ensure_builtin_knowledge_seeded(self) -> None:
+        """Ensure the 6 foundational institutions and their Q&A items are seeded."""
+        from dh360_hi.backend.institution_profiles import (
+            BUILTIN_KNOWLEDGE_ITEMS,
+            BUILTIN_KNOWLEDGE_MODES,
+        )
+
+        modes = self.list_knowledge_modes()
+        existing_mode_ids = {m.mode_id for m in modes}
+        for mode in BUILTIN_KNOWLEDGE_MODES:
+            if mode.mode_id not in existing_mode_ids:
+                try:
+                    self.create_knowledge_mode(mode)
+                except Exception:
+                    pass
+
+        existing_item_ids = {item.item_id for item in self.list_knowledge_items()}
+        for item in BUILTIN_KNOWLEDGE_ITEMS:
+            if item.item_id not in existing_item_ids:
+                try:
+                    self.create_knowledge_item(item)
+                except Exception:
+                    pass
+

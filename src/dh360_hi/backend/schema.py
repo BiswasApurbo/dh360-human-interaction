@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 SCHEMA_V1_SQL = """
 -- Schema Version Tracking
@@ -114,6 +114,42 @@ CREATE INDEX IF NOT EXISTS idx_consent_audit_person ON consent_audit_log(person_
 CREATE INDEX IF NOT EXISTS idx_consent_audit_tenant ON consent_audit_log(tenant_id);
 """
 
+SCHEMA_V7_SQL = """
+-- Migration v7: Institution-Based Knowledge Modes & Knowledge Items
+CREATE TABLE IF NOT EXISTS knowledge_modes (
+    mode_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    short_name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    is_builtin INTEGER NOT NULL DEFAULT 0,
+    logo_url TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_items (
+    item_id TEXT PRIMARY KEY,
+    mode_id TEXT,
+    question_en TEXT NOT NULL DEFAULT '',
+    answer_en TEXT NOT NULL DEFAULT '',
+    question_bn TEXT NOT NULL DEFAULT '',
+    answer_bn TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'general',
+    tenant_id TEXT,
+    robot_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (mode_id) REFERENCES knowledge_modes(mode_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_items_mode_id ON knowledge_items(mode_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_modes_category ON knowledge_modes(category);
+CREATE INDEX IF NOT EXISTS idx_knowledge_modes_status ON knowledge_modes(status);
+"""
+
 SCHEMA_MIGRATIONS: dict[int, tuple[str, str]] = {
     1: (SCHEMA_V1_SQL, "Initial schema: persons, face_embeddings, and indices with cascade delete"),
     2: (SCHEMA_V2_SQL, "Schema v2: interaction_sessions table and performance indices"),
@@ -132,5 +168,9 @@ SCHEMA_MIGRATIONS: dict[int, tuple[str, str]] = {
     6: (
         SCHEMA_V6_SQL,
         "Schema v6: consent audit log table for granular privacy and audit trail tracking",
+    ),
+    7: (
+        SCHEMA_V7_SQL,
+        "Schema v7: institution-based knowledge modes and persistent knowledge items",
     ),
 }
