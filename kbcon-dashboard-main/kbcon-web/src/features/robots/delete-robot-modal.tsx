@@ -72,7 +72,7 @@ export function DeleteRobotModal({
       aria-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
     >
-      <div className="relative w-full max-w-md rounded-2xl bg-white shadow-2xl border border-red-200 overflow-hidden flex flex-col p-6 space-y-4">
+      <div className="relative flex max-h-full w-full max-w-md flex-col space-y-4 overflow-y-auto rounded-2xl border border-red-200 bg-white p-6 shadow-2xl wrap-break-word">
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">

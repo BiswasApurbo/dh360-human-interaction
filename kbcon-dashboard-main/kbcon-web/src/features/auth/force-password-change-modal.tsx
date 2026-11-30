@@ -159,7 +159,7 @@ export function ForcePasswordChangeModal({
       <motion.div
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
-        className="w-full max-w-lg rounded-3xl bg-white p-6 sm:p-8 shadow-2xl border border-sky-100"
+        className="max-h-full w-full max-w-lg overflow-y-auto rounded-3xl bg-white p-6 sm:p-8 shadow-2xl border border-sky-100"
       >
         <div className="flex items-center gap-3 border-b border-sky-100 pb-4">
           <div className="flex size-11 items-center justify-center rounded-2xl bg-amber-500 text-white shadow-md shadow-amber-300">

@@ -896,12 +896,12 @@ export function AssistantPageContent() {
 
           {/* Active Robot Selector */}
           {robots.length > 0 && (
-            <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-2.5 py-1 ring-1 ring-slate-200">
-              <Bot className="size-3.5 text-sky-700" />
+            <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-xl bg-slate-100 px-2.5 py-1 ring-1 ring-slate-200">
+              <Bot className="size-3.5 shrink-0 text-sky-700" />
               <select
                 value={activeRobot?.id || ""}
                 onChange={(e) => setActiveRobotId(e.target.value)}
-                className="bg-transparent text-xs font-semibold text-sky-950 outline-none cursor-pointer"
+                className="min-w-0 max-w-full truncate bg-transparent text-xs font-semibold text-sky-950 outline-none cursor-pointer"
               >
                 {robots.map((r) => {
                   const modeLabel =
@@ -1170,7 +1170,7 @@ export function AssistantPageContent() {
               onChange={(e) => setInput(e.target.value)}
               placeholder={t("inputPlaceholder")}
               disabled={isProcessing || isListeningRobot || isTranscribingBrowser}
-              className="flex-1 rounded-2xl border border-sky-200 bg-sky-50/50 px-4 py-3 text-sm text-sky-950 placeholder-sky-400 shadow-inner outline-none transition focus:border-sky-400 focus:bg-white focus:ring-2 focus:ring-sky-300 disabled:opacity-60"
+              className="min-w-0 flex-1 rounded-2xl border border-sky-200 bg-sky-50/50 px-4 py-3 text-sm text-sky-950 placeholder-sky-400 shadow-inner outline-none transition focus:border-sky-400 focus:bg-white focus:ring-2 focus:ring-sky-300 disabled:opacity-60"
             />
 
             {/* Send Button */}

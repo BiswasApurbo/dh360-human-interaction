@@ -369,11 +369,11 @@ export function KnowledgeBasePageContent() {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:max-w-full">
             <select
               value={selectedRobot?.id ?? ""}
               onChange={(e) => handleSelectRobot(e.target.value)}
-              className="h-9 rounded-xl border border-sky-200 bg-white px-3 text-xs font-semibold text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
+              className="h-9 w-full min-w-0 truncate rounded-xl border border-sky-200 bg-white px-3 text-xs font-semibold text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer sm:w-auto sm:max-w-full"
             >
               {robots.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -597,7 +597,8 @@ export function KnowledgeBasePageContent() {
 
                 <div>
                   {/* Top Meta Header */}
-                  <div className="flex items-start gap-3">
+                  {/* Extra top space keeps the "Active Mode" ribbon off the badges and title */}
+                  <div className={`flex items-start gap-3 ${isActive ? "pt-4" : ""}`}>
                     <div
                       className={`flex size-12 shrink-0 items-center justify-center rounded-xl text-white shadow-sm ${
                         mode.category === "university"
@@ -611,8 +612,8 @@ export function KnowledgeBasePageContent() {
                         <Hospital className="size-6" />
                       )}
                     </div>
-                    <div className="pr-16">
-                      <div className="flex items-center gap-1.5">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase ${
                             mode.category === "university"
@@ -626,7 +627,7 @@ export function KnowledgeBasePageContent() {
                           {mode.short_name}
                         </span>
                       </div>
-                      <h3 className="mt-1 line-clamp-2 text-base font-bold text-slate-900" title={mode.name}>
+                      <h3 className="mt-1 text-base leading-snug font-bold text-slate-900 wrap-break-word" title={mode.name}>
                         {mode.name}
                       </h3>
                     </div>
@@ -634,8 +635,8 @@ export function KnowledgeBasePageContent() {
 
                   {/* Location & Details */}
                   <div className="mt-3.5 space-y-2 text-xs text-slate-600">
-                    <p className="flex items-center gap-1.5 line-clamp-1 text-slate-700 font-medium">
-                      <MapPin className="size-3.5 shrink-0 text-slate-400" />
+                    <p className="flex items-start gap-1.5 font-medium text-slate-700 wrap-break-word">
+                      <MapPin className="mt-0.5 size-3.5 shrink-0 text-slate-400" />
                       {mode.location || "Location not recorded"}
                     </p>
                     <p className="line-clamp-2 text-slate-500 leading-relaxed text-[11px]">
@@ -760,7 +761,7 @@ export function KnowledgeBasePageContent() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-200"
+              className="max-h-full w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl ring-1 ring-slate-200"
             >
               <div className="flex items-center justify-between border-b border-slate-100 bg-sky-50/50 px-6 py-4">
                 <div className="flex items-center gap-2">
@@ -884,7 +885,7 @@ export function KnowledgeBasePageContent() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md overflow-hidden rounded-2xl bg-white p-6 shadow-2xl ring-1 ring-slate-200"
+              className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl ring-1 ring-slate-200"
             >
               <div className="flex items-center gap-3 text-red-600">
                 <AlertCircle className="size-6 shrink-0" />

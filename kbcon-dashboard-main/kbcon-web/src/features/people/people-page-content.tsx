@@ -102,14 +102,14 @@ export function PeoplePageContent() {
           <p className="text-sm text-sky-800/80">{t("subtitle")}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {robots.length > 0 && (
-            <div className="flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white px-2.5 py-1.5 text-xs text-sky-900 shadow-sm">
-              <Bot className="size-3.5 text-sky-600" />
+            <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-xl border border-sky-300 bg-white px-2.5 py-1.5 text-xs text-sky-900 shadow-sm">
+              <Bot className="size-3.5 shrink-0 text-sky-600" />
               <select
                 value={selectedRobotFilter}
                 onChange={(e) => setSelectedRobotFilter(e.target.value)}
-                className="bg-transparent font-medium outline-none cursor-pointer"
+                className="min-w-0 max-w-full flex-1 truncate bg-transparent font-medium outline-none cursor-pointer"
               >
                 <option value="">All Assigned Robots</option>
                 {robots.map((r) => (

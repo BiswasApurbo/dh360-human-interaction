@@ -15,7 +15,7 @@ export function LanguageSwitcher() {
   const pathname = usePathname();
 
   return (
-    <div className="flex items-center rounded-full border border-sky-200 bg-white p-0.5 shadow-sm">
+    <div className="flex shrink-0 items-center rounded-full border border-sky-200 bg-white p-0.5 shadow-sm">
       {langs.map((l) => {
         const active = locale === l.code;
         return (
@@ -25,7 +25,7 @@ export function LanguageSwitcher() {
             whileHover={{ scale: 1.06 }}
             whileTap={{ scale: 0.9 }}
             onClick={() => router.replace(pathname, { locale: l.code })}
-            className="relative z-10 rounded-full px-3 py-1 text-xs font-semibold"
+            className="relative z-10 rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap sm:px-3"
           >
             {active && (
               <motion.span

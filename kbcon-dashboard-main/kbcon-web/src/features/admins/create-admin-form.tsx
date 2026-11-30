@@ -198,7 +198,7 @@ export function CreateAdminForm({
         ) : allRobots.length === 0 ? (
           <p className="text-xs text-sky-700/80 italic">No robots currently registered.</p>
         ) : (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {allRobots.map((robot) => (
               <label
                 key={robot.id}
@@ -208,10 +208,12 @@ export function CreateAdminForm({
                   type="checkbox"
                   checked={selectedRobots.includes(robot.id)}
                   onChange={() => toggleRobot(robot.id)}
-                  className="rounded border-sky-300 text-sky-600 focus:ring-sky-500"
+                  className="shrink-0 rounded border-sky-300 text-sky-600 focus:ring-sky-500"
                 />
-                <span className="font-semibold text-sky-950">{robot.name}</span>
-                <span className="text-[10px] font-mono text-sky-700">({robot.id})</span>
+                <span className="flex min-w-0 flex-col wrap-anywhere">
+                  <span className="font-semibold text-sky-950">{robot.name}</span>
+                  <span className="font-mono text-[10px] text-sky-700">({robot.id})</span>
+                </span>
               </label>
             ))}
           </div>

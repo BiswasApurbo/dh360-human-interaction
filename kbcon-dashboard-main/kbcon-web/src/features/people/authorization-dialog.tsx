@@ -347,7 +347,7 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
       <div
-        className="w-full max-w-lg overflow-hidden rounded-3xl border border-sky-200 bg-white shadow-2xl"
+        className="max-h-full w-full max-w-lg overflow-y-auto rounded-3xl border border-sky-200 bg-white shadow-2xl"
         role="dialog"
         aria-modal="true"
       >

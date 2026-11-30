@@ -26,6 +26,7 @@ const titles = [
   { href: "/knowledge-base", key: "knowledgeBase" },
   { href: "/telemetry", key: "telemetry" },
   { href: "/settings", key: "settings" },
+  { href: "/super-admin/admins", key: "admins" },
 ] as const;
 
 export function Navbar() {
@@ -56,7 +57,7 @@ export function Navbar() {
       initial={{ y: -56, opacity: 0 }}
       animate={{ y: 0, opacity: 1 }}
       transition={{ duration: 0.5, ease: "easeOut" }}
-      className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-3 overflow-hidden border-b border-sky-200 bg-gradient-to-r from-sky-100 via-sky-200 to-sky-100 px-3 text-sky-900 shadow-sm shadow-sky-200/60 sm:px-5"
+      className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-2 overflow-hidden border-b border-sky-200 bg-gradient-to-r from-sky-100 via-sky-200 to-sky-100 px-3 text-sky-900 shadow-sm shadow-sky-200/60 sm:gap-3 sm:px-5"
     >
       {/* সাজানোর বৃত্ত */}
       <div className="pointer-events-none absolute -right-10 -top-14 size-40 rounded-full bg-white/50" />
@@ -83,7 +84,7 @@ export function Navbar() {
       </div>
 
       {/* Search */}
-      <div className="relative mx-auto hidden w-full max-w-sm md:block">
+      <div className="relative mx-auto hidden w-full min-w-0 max-w-sm shrink lg:block">
         <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-sky-600" />
         <input
           type="search"
@@ -93,7 +94,7 @@ export function Navbar() {
       </div>
 
       {/* ডান দিক */}
-      <div className="relative ml-auto flex items-center gap-2 sm:gap-3">
+      <div className="relative ml-auto flex shrink-0 items-center gap-1.5 sm:gap-3">
         {user && (
           <motion.button
             type="button"
@@ -136,7 +137,7 @@ export function Navbar() {
                 type="button"
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
-                className="flex items-center gap-2 rounded-full bg-white/70 py-1 pl-1 pr-1 outline-none ring-2 ring-sky-300 focus-visible:ring-4 sm:pr-3"
+                className="flex items-center gap-2 rounded-full bg-white/70 py-1 pl-1 pr-1 outline-none ring-2 ring-sky-300 focus-visible:ring-4 lg:pr-3"
               >
                 <Avatar className="size-8">
                   <AvatarFallback className="bg-sky-500 font-bold text-white">
@@ -147,7 +148,7 @@ export function Navbar() {
                     )}
                   </AvatarFallback>
                 </Avatar>
-                <span className="hidden max-w-[120px] truncate text-sm font-semibold text-sky-900 sm:block">
+                <span className="hidden max-w-[120px] truncate text-sm font-semibold text-sky-900 lg:block">
                   {displayName}
                 </span>
               </motion.button>
