@@ -59,10 +59,42 @@ export function RobotsPageContent() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [busyLangId, setBusyLangId] = useState<string | null>(null);
   const [busyModeId, setBusyModeId] = useState<string | null>(null);
+  const [busyCategoryId, setBusyCategoryId] = useState<string | null>(null);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(
     null,
   );
+
+  async function updateCategory(robotId: string, category: "institution" | "healthcare") {
+    setBusyCategoryId(robotId);
+    setMessage(null);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch("/api/admin/robots", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ robotId, category }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || data.error || "Failed to update category");
+      }
+      setMessage({
+        ok: true,
+        text: `Updated category for robot ${robotId} to ${category === "institution" ? "Institution" : "Healthcare"}.`,
+      });
+    } catch (err: unknown) {
+      setMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to update category",
+      });
+    } finally {
+      setBusyCategoryId(null);
+    }
+  }
 
   async function updateLanguage(robotId: string, language: "en" | "bn") {
     setBusyLangId(robotId);
@@ -433,14 +465,41 @@ export function RobotsPageContent() {
                 </td>
                 <td className="px-4 py-3 font-medium text-sky-900">{r.name}</td>
                 <td className="px-4 py-3">
-                  {r.category === "institution" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
-                      Institution
-                    </span>
+                  {isSuper ? (
+                    r.category === "institution" ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
+                        Institution
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
+                        Healthcare
+                      </span>
+                    )
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
-                      Healthcare
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={r.category || "institution"}
+                        disabled={busyCategoryId === r.id || r.assignedAdminId !== user?.uid}
+                        onChange={(e) => updateCategory(r.id, e.target.value as "institution" | "healthcare")}
+                        className="h-8 rounded-lg border border-sky-200 bg-white px-2 text-xs font-medium text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 cursor-pointer"
+                      >
+                        <option value="institution">Institution</option>
+                        <option value="healthcare">Healthcare</option>
+                      </select>
+                      {busyCategoryId === r.id ? (
+                        <Loader2 className="size-3.5 animate-spin text-sky-500" />
+                      ) : (
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold uppercase border ${
+                            r.category === "institution"
+                              ? "bg-blue-50 text-blue-700 border-blue-200"
+                              : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          }`}
+                        >
+                          {r.category === "institution" ? "Univ" : "Hosp"}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </td>
                 <td className="px-4 py-3">

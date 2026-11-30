@@ -1,11 +1,12 @@
 /**
  * Targeted Unit Tests for Robot Management BFF API:
- * Role Permissions, Mandatory Categories, and Category/Knowledge-Mode Compatibility.
+ * Role Permissions, Mandatory Categories, Admin Category Editing, and Safe Knowledge-Mode Clearing.
  */
 
 import http from "node:http";
 import assert from "node:assert/strict";
 import { POST, PATCH, DELETE } from "../src/app/api/admin/robots/route.ts";
+import { resetConfigCacheForTesting } from "../src/lib/dh360/proxy.ts";
 
 function createMockJwt(payloadObj) {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
@@ -29,8 +30,16 @@ const ADMIN_TOKEN = createMockJwt({
   exp: nowSec + 3600,
 });
 
+const OTHER_ADMIN_TOKEN = createMockJwt({
+  sub: "other-789",
+  email: "other@kbcon.local",
+  role: "admin",
+  exp: nowSec + 3600,
+});
+
 let mockServer;
 let mockPort;
+let lastForwardedPayload = null;
 
 async function startMockAuthServer() {
   return new Promise((resolve) => {
@@ -76,9 +85,38 @@ async function startMockAuthServer() {
               );
               return;
             }
+
+            if (token === OTHER_ADMIN_TOKEN) {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  users: [
+                    {
+                      localId: "other-789",
+                      email: "other@kbcon.local",
+                      disabled: false,
+                      customAttributes: JSON.stringify({ role: "admin" }),
+                    },
+                  ],
+                })
+              );
+              return;
+            }
           } catch {
             // fall through
           }
+        }
+
+        // Mock backend /admin/robots endpoint for forwarding tests
+        if (req.url.startsWith("/admin/robots")) {
+          try {
+            lastForwardedPayload = body ? JSON.parse(body) : null;
+          } catch {
+            lastForwardedPayload = null;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ success: true, forwarded: true, data: lastForwardedPayload }));
+          return;
         }
 
         res.writeHead(404, { "Content-Type": "application/json" });
@@ -99,7 +137,11 @@ async function runTests() {
   await startMockAuthServer();
   process.env.FIREBASE_AUTH_EMULATOR_HOST = `127.0.0.1:${mockPort}`;
   process.env.NEXT_PUBLIC_USE_EMULATOR = "true";
+  process.env.MOCK_FORWARD_BACKEND = "true";
   process.env.NODE_ENV = "development";
+  process.env.DH360_API_URL = `http://127.0.0.1:${mockPort}`;
+  process.env.DH360_OPERATOR_TOKEN = "test-token";
+  resetConfigCacheForTesting();
 
   let passed = 0;
   let failed = 0;
@@ -249,25 +291,7 @@ async function runTests() {
     assert.ok(data.message.includes("Super Admin is not authorized to assign or change institution knowledge modes"));
   });
 
-  await test("3.2 Admin cannot change robot category -> HTTP 403 Forbidden", async () => {
-    const req = new Request("http://localhost:3000/api/admin/robots", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${ADMIN_TOKEN}`,
-      },
-      body: JSON.stringify({
-        robotId: "Kb-001",
-        category: "healthcare",
-      }),
-    });
-    const res = await PATCH(req);
-    assert.equal(res.status, 403);
-    const data = await res.json();
-    assert.equal(data.error, "FORBIDDEN");
-  });
-
-  await test("3.3 Admin cannot reassign robot owner (adminId) -> HTTP 403 Forbidden", async () => {
+  await test("3.2 Admin cannot reassign robot owner (adminId) -> HTTP 403 Forbidden", async () => {
     const req = new Request("http://localhost:3000/api/admin/robots", {
       method: "PATCH",
       headers: {
@@ -283,6 +307,66 @@ async function runTests() {
     assert.equal(res.status, 403);
     const data = await res.json();
     assert.equal(data.error, "FORBIDDEN");
+  });
+
+  await test("3.3 Admin CAN update category of assigned robot -> HTTP 200", async () => {
+    lastForwardedPayload = null;
+    const req = new Request("http://localhost:3000/api/admin/robots", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${ADMIN_TOKEN}`,
+      },
+      body: JSON.stringify({
+        robotId: "Kb-001",
+        category: "healthcare",
+      }),
+    });
+    const res = await PATCH(req);
+    const data = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(data.success, true);
+    assert.equal(lastForwardedPayload.category, "healthcare");
+  });
+
+  await test("3.4 Admin CAN update language of assigned robot -> HTTP 200", async () => {
+    lastForwardedPayload = null;
+    const req = new Request("http://localhost:3000/api/admin/robots", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${ADMIN_TOKEN}`,
+      },
+      body: JSON.stringify({
+        robotId: "Kb-001",
+        language: "en",
+      }),
+    });
+    const res = await PATCH(req);
+    const data = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(data.success, true);
+    assert.equal(lastForwardedPayload.language, "en");
+  });
+
+  await test("3.5 Admin CAN assign compatible knowledge mode to assigned robot -> HTTP 200", async () => {
+    lastForwardedPayload = null;
+    const req = new Request("http://localhost:3000/api/admin/robots", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${ADMIN_TOKEN}`,
+      },
+      body: JSON.stringify({
+        robotId: "Kb-001",
+        knowledgeModeId: "univ-ewu",
+      }),
+    });
+    const res = await PATCH(req);
+    const data = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(data.success, true);
+    assert.equal(lastForwardedPayload.knowledgeModeId, "univ-ewu");
   });
 
   mockServer.close();

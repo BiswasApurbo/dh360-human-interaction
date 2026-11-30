@@ -234,14 +234,6 @@ export async function PATCH(request: Request) {
     );
   }
 
-  // 3. Admin is not authorized to change robot category or type
-  if (("category" in body || "type" in body || "mode" in body) && !isSuper) {
-    return NextResponse.json(
-      { error: "FORBIDDEN", message: "Admin is not authorized to change robot category." },
-      { status: 403 }
-    );
-  }
-
   if (!hasServerAdminCredentials()) {
     try {
       const res = await forwardAdminRequestToBackend("/admin/robots", "PATCH", body);
@@ -359,16 +351,25 @@ export async function PATCH(request: Request) {
     }
 
     if ("category" in body) {
-      if (!isSuper) {
-        return NextResponse.json(
-          { error: "FORBIDDEN", message: "Admin is not authorized to change robot category." },
-          { status: 403 }
-        );
-      }
       const rawCat = String(body.category ?? "").trim().toLowerCase();
       if (rawCat === "institution" || rawCat === "healthcare") {
         updates.category = rawCat;
         updates.mode = rawCat === "healthcare" ? "healthcare" : "education";
+        updates.type = rawCat === "healthcare" ? "Health" : "Education";
+
+        // Check existing knowledgeModeId for incompatibility and safely clear if conflicting
+        const existingKMode =
+          typeof currentData.knowledgeModeId === "string"
+            ? currentData.knowledgeModeId.trim()
+            : null;
+
+        if (rawCat === "institution" && existingKMode && existingKMode.startsWith("hosp-")) {
+          // Existing hospital mode is incompatible with Institution category -> clear it safely
+          updates.knowledgeModeId = null;
+        } else if (rawCat === "healthcare" && existingKMode && existingKMode.startsWith("univ-")) {
+          // Existing university mode is incompatible with Healthcare category -> clear it safely
+          updates.knowledgeModeId = null;
+        }
       } else {
         return NextResponse.json(
           { error: "INVALID_ARGUMENT", message: "Category must be either 'Institution' or 'Healthcare'." },
@@ -423,11 +424,12 @@ export async function PATCH(request: Request) {
           ? body.knowledgeModeId.trim()
           : null;
 
-      // Determine authoritative category for compatibility check
+      // Determine authoritative category for compatibility check (using updated category if changed in this request)
       const currentCategory =
-        currentData.category === "healthcare" || currentData.mode === "healthcare"
+        (updates.category as string) ||
+        (currentData.category === "healthcare" || currentData.mode === "healthcare"
           ? "healthcare"
-          : "institution";
+          : "institution");
 
       if (targetModeId) {
         // Enforce strict category compatibility
