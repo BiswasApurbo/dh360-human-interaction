@@ -8,6 +8,7 @@ import { auth } from "@/lib/firebase";
 import { useAuth } from "@/features/auth/use-auth";
 import { useRole } from "@/features/auth/use-role";
 import { useAdmins } from "@/features/admins/use-admins";
+import { useKnowledgeModes } from "@/features/knowledge-base/use-knowledge-modes";
 import { useRobots, type RobotRow } from "./use-robots";
 import { CreateRobotForm } from "./create-robot-form";
 import { DeviceRegistry } from "./device-registry";
@@ -16,6 +17,18 @@ import { useNow } from "@/hooks/use-now";
 import { RobotConfigForm } from "./robot-config-form";
 import { DeleteRobotModal } from "./delete-robot-modal";
 import { Link } from "@/i18n/navigation";
+
+const BUILTIN_UNIVERSITY_MODES = [
+  { id: "univ-ewu", name: "East West University (EWU)" },
+  { id: "univ-bup", name: "Bangladesh University of Professionals (BUP)" },
+  { id: "univ-buhs", name: "Bangladesh University of Health Sciences (BUHS)" },
+];
+
+const BUILTIN_HOSPITAL_MODES = [
+  { id: "hosp-square", name: "Square Hospitals" },
+  { id: "hosp-greenlife", name: "Green Life" },
+  { id: "hosp-ewmch", name: "East West Medical College Hospital" },
+];
 
 const statusStyle = {
   online: "bg-emerald-100 text-emerald-700",
@@ -31,6 +44,7 @@ export function RobotsPageContent() {
   const isSuper = role === "superAdmin";
   const { robots, loading, error } = useRobots(role);
   const { admins } = useAdmins(isSuper);
+  const { modes } = useKnowledgeModes();
   const now = useNow();
   const [showForm, setShowForm] = useState(false);
   const [showPairForm, setShowPairForm] = useState(false);
@@ -43,10 +57,91 @@ export function RobotsPageContent() {
   const [deleteTarget, setDeleteTarget] = useState<RobotRow | null>(null);
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyLangId, setBusyLangId] = useState<string | null>(null);
+  const [busyModeId, setBusyModeId] = useState<string | null>(null);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(
     null,
   );
+
+  async function updateLanguage(robotId: string, language: "en" | "bn") {
+    setBusyLangId(robotId);
+    setMessage(null);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch("/api/admin/robots", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ robotId, language }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || data.error || "Failed to update language");
+      }
+      setMessage({
+        ok: true,
+        text: `Updated language for ${robotId} to ${language === "en" ? "English" : "বাংলা"}.`,
+      });
+    } catch (err: unknown) {
+      setMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to update language",
+      });
+    } finally {
+      setBusyLangId(null);
+    }
+  }
+
+  async function updateKnowledgeMode(robotId: string, modeId: string) {
+    setBusyModeId(robotId);
+    setMessage(null);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch("/api/admin/robots", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          robotId,
+          knowledgeModeId: modeId === "" ? null : modeId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || data.error || "Failed to update knowledge mode");
+      }
+      setMessage({
+        ok: true,
+        text: `Updated knowledge mode for robot ${robotId}.`,
+      });
+    } catch (err: unknown) {
+      setMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to update knowledge mode",
+      });
+    } finally {
+      setBusyModeId(null);
+    }
+  }
+
+  function getAllowedModes(r: RobotRow) {
+    if (r.category === "institution") {
+      const customUniv = modes
+        .filter((m) => m.category === "university" && !m.is_builtin)
+        .map((m) => ({ id: m.mode_id, name: `${m.name} (${m.short_name})` }));
+      return [...BUILTIN_UNIVERSITY_MODES, ...customUniv];
+    } else {
+      const customHosp = modes
+        .filter((m) => m.category === "hospital" && !m.is_builtin)
+        .map((m) => ({ id: m.mode_id, name: `${m.name} (${m.short_name})` }));
+      return [...BUILTIN_HOSPITAL_MODES, ...customHosp];
+    }
+  }
 
   async function reconnectRobot(robotId: string) {
     setReconnectingId(robotId);
@@ -125,7 +220,7 @@ export function RobotsPageContent() {
     );
   }
 
-  const colSpan = isSuper ? 8 : 7;
+  const colSpan = 8;
 
   return (
     <div className="space-y-5">
@@ -280,8 +375,11 @@ export function RobotsPageContent() {
             <tr>
               <th className="px-4 py-3 font-semibold">{t("robotId")}</th>
               <th className="px-4 py-3 font-semibold">{t("name")}</th>
+              <th className="px-4 py-3 font-semibold">Category</th>
               <th className="px-4 py-3 font-semibold">{t("language")}</th>
-              <th className="px-4 py-3 font-semibold">{t("mode")}</th>
+              {!isSuper && (
+                <th className="px-4 py-3 font-semibold">Knowledge Mode</th>
+              )}
               <th className="px-4 py-3 font-semibold">{t("status")}</th>
               {isSuper && (
                 <th className="px-4 py-3 font-semibold">{t("assignedTo")}</th>
@@ -334,12 +432,55 @@ export function RobotsPageContent() {
                   </Link>
                 </td>
                 <td className="px-4 py-3 font-medium text-sky-900">{r.name}</td>
-                <td className="px-4 py-3 text-sky-800">
-                  <span className="rounded bg-sky-50 px-2 py-0.5 text-xs font-semibold text-sky-800 border border-sky-200">
-                    {r.language === "en" ? t("langEn") : t("langBn")}
-                  </span>
+                <td className="px-4 py-3">
+                  {r.category === "institution" ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
+                      Institution
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
+                      Healthcare
+                    </span>
+                  )}
                 </td>
-                <td className="px-4 py-3 text-sky-800">{t(r.mode)}</td>
+                <td className="px-4 py-3">
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={r.language === "en" ? "en" : "bn"}
+                      disabled={busyLangId === r.id || (!isSuper && r.assignedAdminId !== user?.uid)}
+                      onChange={(e) => updateLanguage(r.id, e.target.value as "en" | "bn")}
+                      className="h-8 rounded-lg border border-sky-200 bg-white px-2 text-xs font-medium text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 cursor-pointer"
+                    >
+                      <option value="en">English (EN)</option>
+                      <option value="bn">বাংলা (BN)</option>
+                    </select>
+                    {busyLangId === r.id && (
+                      <Loader2 className="size-3.5 animate-spin text-sky-500" />
+                    )}
+                  </div>
+                </td>
+                {!isSuper && (
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={r.knowledgeModeId ?? ""}
+                        disabled={busyModeId === r.id || r.assignedAdminId !== user?.uid}
+                        onChange={(e) => updateKnowledgeMode(r.id, e.target.value)}
+                        className="h-8 max-w-[210px] rounded-lg border border-sky-200 bg-white px-2 text-xs font-medium text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 cursor-pointer"
+                      >
+                        <option value="">Default (None)</option>
+                        {getAllowedModes(r).map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </select>
+                      {busyModeId === r.id && (
+                        <Loader2 className="size-3.5 animate-spin text-sky-500" />
+                      )}
+                    </div>
+                  </td>
+                )}
                 <td className="px-4 py-3">
                   <div className="flex flex-col gap-1 items-start">
                     <span

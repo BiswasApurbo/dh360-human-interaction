@@ -10,6 +10,7 @@ import { Loader2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { auth } from "@/lib/firebase";
+import { useAdmins } from "@/features/admins/use-admins";
 
 export function CreateRobotForm({
   onDone,
@@ -20,6 +21,7 @@ export function CreateRobotForm({
 }) {
   const t = useTranslations("Robots");
   const [error, setError] = useState<string | null>(null);
+  const { admins, loading: adminsLoading } = useAdmins(true);
 
   const schema = z.object({
     robotId: z
@@ -27,8 +29,11 @@ export function CreateRobotForm({
       .trim()
       .regex(/^[A-Za-z0-9-]{3,32}$/, t("idInvalid")),
     name: z.string().trim().min(2, t("nameShort")),
+    assignedAdminId: z.string().trim().min(1, "Please select an Admin owner for this robot"),
+    category: z.enum(["institution", "healthcare"], {
+      message: "Please select a robot category (Institution or Healthcare)",
+    }),
     language: z.enum(["en", "bn"]),
-    mode: z.enum(["education", "healthcare"]),
   });
   type Values = z.infer<typeof schema>;
 
@@ -38,7 +43,7 @@ export function CreateRobotForm({
     formState: { errors, isSubmitting },
   } = useForm<Values>({
     resolver: zodResolver(schema),
-    defaultValues: { language: "bn", mode: "education" },
+    defaultValues: { language: "bn", assignedAdminId: "", category: undefined as unknown as "institution" },
   });
 
   async function onSubmit(values: Values) {
@@ -121,8 +126,49 @@ export function CreateRobotForm({
         </div>
 
         <div className="space-y-1.5">
+          <Label htmlFor="assigned-admin" className="text-sky-900">
+            Admin Owner <span className="text-red-500">*</span>
+          </Label>
+          <select
+            id="assigned-admin"
+            className="h-10 w-full rounded-md border border-sky-200 bg-white px-3 text-sm text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            {...register("assignedAdminId")}
+          >
+            <option value="">{adminsLoading ? "Loading Admins..." : "Select Admin Owner..."}</option>
+            {admins
+              .filter((a) => a.active)
+              .map((admin) => (
+                <option key={admin.uid} value={admin.uid}>
+                  {admin.name ? `${admin.name} (${admin.email})` : admin.email}
+                </option>
+              ))}
+          </select>
+          {errors.assignedAdminId && (
+            <p className="text-xs text-red-600">{errors.assignedAdminId.message}</p>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="robot-category" className="text-sky-900">
+            Registration Category <span className="text-red-500">*</span>
+          </Label>
+          <select
+            id="robot-category"
+            className="h-10 w-full rounded-md border border-sky-200 bg-white px-3 text-sm text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            {...register("category")}
+          >
+            <option value="">Select Category...</option>
+            <option value="institution">Institution (University)</option>
+            <option value="healthcare">Healthcare (Hospital)</option>
+          </select>
+          {errors.category && (
+            <p className="text-xs text-red-600">{errors.category.message}</p>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
           <Label htmlFor="robot-language" className="text-sky-900">
-            {t("language")}
+            Initial Language <span className="text-red-500">*</span>
           </Label>
           <select
             id="robot-language"
@@ -132,20 +178,9 @@ export function CreateRobotForm({
             <option value="bn">{t("langBn")}</option>
             <option value="en">{t("langEn")}</option>
           </select>
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="robot-mode" className="text-sky-900">
-            {t("mode")}
-          </Label>
-          <select
-            id="robot-mode"
-            className="h-10 w-full rounded-md border border-sky-200 bg-white px-3 text-sm text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-            {...register("mode")}
-          >
-            <option value="education">{t("education")}</option>
-            <option value="healthcare">{t("healthcare")}</option>
-          </select>
+          {errors.language && (
+            <p className="text-xs text-red-600">{errors.language.message}</p>
+          )}
         </div>
       </div>
 

@@ -45,7 +45,32 @@ export async function POST(request: Request) {
   const robotId = typeof body.robotId === "string" ? body.robotId.trim() : "";
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const language = body.language === "en" ? "en" : "bn";
-  const mode = body.mode === "healthcare" ? "healthcare" : "education";
+
+  // Mandatory Robot Category Validation (No silent defaults)
+  const rawCategory = typeof body.category === "string" ? body.category.trim().toLowerCase() : "";
+  if (rawCategory !== "institution" && rawCategory !== "healthcare") {
+    return NextResponse.json(
+      {
+        error: "INVALID_ARGUMENT",
+        message: "Robot category is mandatory and must be either 'Institution' or 'Healthcare'.",
+      },
+      { status: 400 }
+    );
+  }
+  const category: "institution" | "healthcare" = rawCategory;
+  const mode: "education" | "healthcare" = category === "healthcare" ? "healthcare" : "education";
+
+  // Mandatory Assigned Admin Validation
+  const assignedAdminId = typeof body.assignedAdminId === "string" ? body.assignedAdminId.trim() : "";
+  if (!assignedAdminId) {
+    return NextResponse.json(
+      {
+        error: "INVALID_ARGUMENT",
+        message: "Admin ownership assignment is mandatory during robot registration.",
+      },
+      { status: 400 }
+    );
+  }
 
   if (!robotId || robotId.length < 3 || robotId.length > 32) {
     return NextResponse.json(
@@ -94,6 +119,19 @@ export async function POST(request: Request) {
 
   try {
     const adminDb = await getAdminFirestore();
+
+    // Verify assigned Admin account exists
+    const adminDoc = await adminDb.collection("users").doc(assignedAdminId).get();
+    if (!adminDoc.exists) {
+      return NextResponse.json(
+        { error: "INVALID_ARGUMENT", message: "Selected Admin account does not exist." },
+        { status: 400 }
+      );
+    }
+    const adminData = adminDoc.data() || {};
+    const assignedAdminName =
+      (adminData.name as string) || (adminData.email as string) || assignedAdminId;
+
     const robotRef = adminDb.collection("robots").doc(robotId);
     const docSnap = await robotRef.get();
 
@@ -111,14 +149,27 @@ export async function POST(request: Request) {
       id: robotId,
       name,
       type: "Humanoid",
-      language,
+      category,
       mode,
+      language,
       status: "online",
-      assignedAdminId: null,
-      assignedAdminName: null,
+      assignedAdminId,
+      assignedAdminName,
+      knowledgeModeId: null,
       createdAt: now,
       updatedAt: now,
     });
+
+    // Synchronize Admin's assignedRobots array
+    const currentAssigned = Array.isArray(adminData.assignedRobots)
+      ? (adminData.assignedRobots as string[])
+      : [];
+    if (!currentAssigned.includes(robotId)) {
+      await adminDoc.ref.set(
+        { assignedRobots: [...currentAssigned, robotId], updatedAt: now },
+        { merge: true }
+      );
+    }
 
     return NextResponse.json({ success: true, robotId, secret });
   } catch (err: unknown) {
@@ -160,6 +211,35 @@ export async function PATCH(request: Request) {
   const robotId = typeof body.robotId === "string" ? body.robotId.trim() : "";
   if (!robotId) {
     return NextResponse.json({ error: "INVALID_ARGUMENT", message: "robotId is required." }, { status: 400 });
+  }
+
+  const isSuper = authResult.principal.role === "superAdmin";
+
+  // 1. Super Admin is strictly prohibited from managing or assigning Knowledge Modes
+  if ("knowledgeModeId" in body && isSuper) {
+    return NextResponse.json(
+      {
+        error: "FORBIDDEN",
+        message: "Super Admin is not authorized to assign or change institution knowledge modes.",
+      },
+      { status: 403 }
+    );
+  }
+
+  // 2. Admin is not authorized to reassign robot ownership (adminId)
+  if ("adminId" in body && !isSuper) {
+    return NextResponse.json(
+      { error: "FORBIDDEN", message: "Only Super Admin can assign robots." },
+      { status: 403 }
+    );
+  }
+
+  // 3. Admin is not authorized to change robot category or type
+  if (("category" in body || "type" in body || "mode" in body) && !isSuper) {
+    return NextResponse.json(
+      { error: "FORBIDDEN", message: "Admin is not authorized to change robot category." },
+      { status: 403 }
+    );
   }
 
   if (!hasServerAdminCredentials()) {
@@ -264,9 +344,11 @@ export async function PATCH(request: Request) {
       const rawType = String(body.type ?? body.mode ?? "").trim().toLowerCase();
       if (rawType === "health" || rawType === "healthcare") {
         updates.mode = "healthcare";
+        updates.category = "healthcare";
         updates.type = "Health";
-      } else if (rawType === "education") {
+      } else if (rawType === "education" || rawType === "institution") {
         updates.mode = "education";
+        updates.category = "institution";
         updates.type = "Education";
       } else {
         return NextResponse.json(
@@ -276,13 +358,27 @@ export async function PATCH(request: Request) {
       }
     }
 
-    if ("language" in body) {
+    if ("category" in body) {
       if (!isSuper) {
         return NextResponse.json(
-          { error: "FORBIDDEN", message: "Only Super Admin can change robot language." },
+          { error: "FORBIDDEN", message: "Admin is not authorized to change robot category." },
           { status: 403 }
         );
       }
+      const rawCat = String(body.category ?? "").trim().toLowerCase();
+      if (rawCat === "institution" || rawCat === "healthcare") {
+        updates.category = rawCat;
+        updates.mode = rawCat === "healthcare" ? "healthcare" : "education";
+      } else {
+        return NextResponse.json(
+          { error: "INVALID_ARGUMENT", message: "Category must be either 'Institution' or 'Healthcare'." },
+          { status: 400 }
+        );
+      }
+    }
+
+    if ("language" in body) {
+      // Both Super Admin and Admin Owner are explicitly authorized to change robot language
       const rawLang = String(body.language ?? "").trim().toLowerCase();
       if (rawLang === "en" || rawLang === "english") {
         updates.language = "en";
@@ -297,6 +393,68 @@ export async function PATCH(request: Request) {
       if (!updates.config && currentData.config && typeof currentData.config === "object") {
         updates.config = { ...currentData.config, defaultLanguage: updates.language };
       }
+    }
+
+    if ("knowledgeModeId" in body) {
+      // Super Admin is strictly prohibited from managing or assigning Knowledge Modes
+      if (isSuper) {
+        return NextResponse.json(
+          {
+            error: "FORBIDDEN",
+            message: "Super Admin is not authorized to assign or change institution knowledge modes.",
+          },
+          { status: 403 }
+        );
+      }
+
+      // Only the assigned Admin can change knowledge mode
+      if (!isAdminOwner) {
+        return NextResponse.json(
+          {
+            error: "FORBIDDEN",
+            message: "Only the assigned Admin can change knowledge mode for this robot.",
+          },
+          { status: 403 }
+        );
+      }
+
+      const targetModeId =
+        typeof body.knowledgeModeId === "string" && body.knowledgeModeId.trim()
+          ? body.knowledgeModeId.trim()
+          : null;
+
+      // Determine authoritative category for compatibility check
+      const currentCategory =
+        currentData.category === "healthcare" || currentData.mode === "healthcare"
+          ? "healthcare"
+          : "institution";
+
+      if (targetModeId) {
+        // Enforce strict category compatibility
+        if (currentCategory === "institution" && targetModeId.startsWith("hosp-")) {
+          return NextResponse.json(
+            {
+              error: "INVALID_ARGUMENT",
+              message:
+                "Incompatible knowledge mode: An Institution robot can only be assigned university knowledge modes.",
+            },
+            { status: 400 }
+          );
+        }
+
+        if (currentCategory === "healthcare" && targetModeId.startsWith("univ-")) {
+          return NextResponse.json(
+            {
+              error: "INVALID_ARGUMENT",
+              message:
+                "Incompatible knowledge mode: A Healthcare robot can only be assigned healthcare knowledge modes.",
+            },
+            { status: 400 }
+          );
+        }
+      }
+
+      updates.knowledgeModeId = targetModeId;
     }
 
     if (body.config && typeof body.config === "object") {

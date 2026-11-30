@@ -36,7 +36,7 @@ export interface ModeItem {
 
 export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string) {
   const { user, loading: authLoading } = useAuth();
-  const { loading: roleLoading } = useRole();
+  const { role, loading: roleLoading } = useRole();
   const [modes, setModes] = useState<KnowledgeMode[]>([]);
   const [activeModeId, setActiveModeId] = useState<string | null>(null);
   const [total, setTotal] = useState<number>(0);
@@ -60,6 +60,13 @@ export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string
 
   const loadModes = useCallback(async () => {
     if (authLoading || roleLoading) return;
+    if (role === "superAdmin") {
+      setModes([]);
+      setActiveModeId(null);
+      setTotal(0);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -90,7 +97,7 @@ export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string
     } finally {
       setLoading(false);
     }
-  }, [authLoading, roleLoading, categoryFilter, statusFilter, getAuthHeaders]);
+  }, [authLoading, roleLoading, role, categoryFilter, statusFilter, getAuthHeaders]);
 
   useEffect(() => {
     void loadModes();

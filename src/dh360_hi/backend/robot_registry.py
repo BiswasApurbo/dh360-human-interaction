@@ -48,11 +48,13 @@ class RobotRecord:
     type: str = "Humanoid"
     last_synced: str = ""
     knowledge_mode_id: str | None = None
+    category: str = "institution"
 
     def to_dict(self) -> dict[str, Any]:
         """Convert record to a JSON-serializable dictionary."""
         d = asdict(self)
         d["knowledgeModeId"] = self.knowledge_mode_id
+        d["category"] = self.category
         return d
 
     @classmethod
@@ -70,6 +72,18 @@ class RobotRecord:
 
         raw_k_mode = data.get("knowledgeModeId") or data.get("knowledge_mode_id") or data.get("knowledge_mode")
         norm_k_mode = str(raw_k_mode).strip() if raw_k_mode and str(raw_k_mode).strip() else None
+
+        raw_category = str(data.get("category") or "").strip().lower()
+        if raw_category in ("institution", "healthcare"):
+            norm_category = raw_category
+        elif norm_k_mode and norm_k_mode.startswith("hosp-"):
+            norm_category = "healthcare"
+        elif norm_k_mode and norm_k_mode.startswith("univ-"):
+            norm_category = "institution"
+        elif norm_mode == "healthcare":
+            norm_category = "healthcare"
+        else:
+            norm_category = "institution"
 
         return cls(
             robot_id=str(data.get("id") or data.get("robot_id") or "Kb-001").strip(),
@@ -89,6 +103,7 @@ class RobotRecord:
                 data.get("last_synced") or data.get("updatedAt") or datetime.now(UTC).isoformat()
             ),
             knowledge_mode_id=norm_k_mode,
+            category=norm_category,
         )
 
 

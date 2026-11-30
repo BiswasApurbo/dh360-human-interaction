@@ -484,7 +484,7 @@
     <div class="status-header">
       <div class="robot-meta">
         <span class="badge badge-robot" id="badge-robot-id">KB001</span>
-        <span class="badge badge-mode" id="badge-mode">Education</span>
+        <span class="badge badge-mode" id="badge-mode">Institution</span>
         <span class="badge badge-auth-guest" id="badge-auth">👤 Guest</span>
       </div>
       <div class="state-indicator">
@@ -529,7 +529,9 @@
         unmutedToast: "মাইক্রোফোন চালু করা হয়েছে",
         interruptedToast: "কথা থামানো হয়েছে",
         footer: "বাম পাশে স্পর্শ: মিউট • ডান পাশে স্পর্শ: কথা থামান",
-        modeEducation: "শিক্ষা",
+        categoryInstitution: "প্রতিষ্ঠান",
+        categoryHealthcare: "স্বাস্থ্যসেবা",
+        modeEducation: "প্রতিষ্ঠান",
         modeHealthcare: "স্বাস্থ্যসেবা",
         connected: "সংযুক্ত",
         reconnecting: "পুনরায় সংযোগ..."
@@ -553,7 +555,9 @@
         unmutedToast: "Microphone Active",
         interruptedToast: "Speech Interrupted",
         footer: "Tap left to Mute • Tap right to Interrupt",
-        modeEducation: "Education",
+        categoryInstitution: "Institution",
+        categoryHealthcare: "Healthcare",
+        modeEducation: "Institution",
         modeHealthcare: "Healthcare",
         connected: "Connected",
         reconnecting: "Reconnecting..."
@@ -565,6 +569,7 @@
       name: "KBCON Humanoid",
       language: "bn",
       mode: "education",
+      category: "institution",
       state: "idle",
       is_authorized: false,
       display_name: null,
@@ -618,7 +623,8 @@
         robotBadge.style.borderColor = "rgba(56, 189, 248, 0.5)";
       }
       const modeEl = document.getElementById("badge-mode");
-      modeEl.textContent = currentState.mode === "healthcare" ? s.modeHealthcare : s.modeEducation;
+      const isHealthcare = (currentState.category === "healthcare" || currentState.mode === "healthcare");
+      modeEl.textContent = isHealthcare ? s.categoryHealthcare : s.categoryInstitution;
 
       // Update Auth badge
       const authEl = document.getElementById("badge-auth");
