@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -156,6 +157,32 @@ def _compute_bbox_iou(
     return inter_area / union_area if union_area > 0 else 0.0
 
 
+def _match_detection_to_target(
+    det_bbox: tuple[float, float, float, float],
+    target_bbox: tuple[float, float, float, float],
+) -> tuple[bool, float]:
+    """Evaluate whether candidate detection matches the locked enrollment target.
+
+    Returns:
+        (is_match, match_score) where higher match_score indicates stronger spatial continuity.
+    """
+    iou = _compute_bbox_iou(det_bbox, target_bbox)
+    tx, ty, tw, th = target_bbox
+    dx, dy, dw, dh = det_bbox
+
+    tcx, tcy = tx + tw / 2.0, ty + th / 2.0
+    dcx, dcy = dx + dw / 2.0, dy + dh / 2.0
+
+    # Normalized centroid distance relative to target box dimensions
+    dist = math.hypot((dcx - tcx) / max(tw, 1.0), (dcy - tcy) / max(th, 1.0))
+    scale = (dw * dh) / max(tw * th, 1.0)
+
+    # Match criteria: reasonable IoU or close centroid with consistent scale
+    is_match = (iou >= 0.15) or (dist <= 1.25 and 0.35 <= scale <= 2.8)
+    score = (iou * 2.0) + (1.0 / (1.0 + dist))
+    return is_match, score
+
+
 @dataclass(frozen=True)
 class EnrollmentConfig:
     """Configuration governing face enrollment sample requirements and diversity thresholds."""
@@ -232,6 +259,8 @@ class _ActiveSessionData:
     front_pitch_ratios: list[float] = field(default_factory=list)
     last_face_detected: bool = False
     last_face_bbox: tuple[float, float, float, float] | None = None
+    locked_target_bbox: tuple[float, float, float, float] | None = None
+    target_lost_frames: int = 0
     conflict_person_id: str | None = None
     conflict_display_name: str | None = None
     conflict_similarity: float | None = None
@@ -365,6 +394,21 @@ class FaceEnrollmentController(BaseFaceEnrollment):
             require_consent=True,
         )
 
+    def _resolve_authoritative_display_name(
+        self,
+        person_id: str,
+        fallback_name: str | None,
+    ) -> str:
+        """Resolve current authoritative display name from PersonService using immutable person ID."""
+        if self._person_service is not None:
+            try:
+                person = self._person_service.get_person(person_id)
+                if person and person.display_name:
+                    return person.display_name
+            except Exception:
+                pass
+        return fallback_name or "Unknown Person"
+
     def _evaluate_identity_match(
         self,
         candidate_vector: np.ndarray,
@@ -394,12 +438,16 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                 top_other_entry = entry
 
         if top_other_entry is not None:
+            conf_name = self._resolve_authoritative_display_name(
+                top_other_entry.person_id,
+                top_other_entry.display_name,
+            )
             # 1. Confirmed hard conflict: always blocked, cannot be bypassed even if acknowledged
             if top_other_sim >= self._config.identity_conflict_threshold:
                 return (
                     SampleRejectionReason.IDENTITY_CONFLICT,
                     top_other_entry.person_id,
-                    top_other_entry.display_name,
+                    conf_name,
                     top_other_sim,
                 )
             # 2. Borderline / uncertain conflict:
@@ -411,14 +459,14 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                     logger.debug(
                         "Ignoring uncertain similarity %.4f for operator-acknowledged person '%s' (%s)",
                         top_other_sim,
-                        top_other_entry.display_name,
+                        conf_name,
                         top_other_entry.person_id,
                     )
                     return (None, None, None, top_other_sim)
                 return (
                     SampleRejectionReason.UNCERTAIN_IDENTITY,
                     top_other_entry.person_id,
-                    top_other_entry.display_name,
+                    conf_name,
                     top_other_sim,
                 )
 
@@ -669,23 +717,102 @@ class FaceEnrollmentController(BaseFaceEnrollment):
 
         if len(valid_candidates) == 0:
             target_detection = max(det_result.detections, key=lambda d: d.area)
-        else:
+            if s.locked_target_bbox is None:
+                s.locked_target_bbox = target_detection.bbox
+                s.target_lost_frames = 0
+            else:
+                is_match, _ = _match_detection_to_target(target_detection.bbox, s.locked_target_bbox)
+                if is_match:
+                    s.locked_target_bbox = target_detection.bbox
+                    s.target_lost_frames = 0
+                else:
+                    s.target_lost_frames += 1
+                    if s.target_lost_frames >= 15:
+                        s.locked_target_bbox = None
+                    s.last_face_detected = False
+                    s.last_face_bbox = None
+                    s.last_rejection_reason = SampleRejectionReason.NO_FACE
+                    s.last_rejection_details = "Enrolling target person not tracked; please face the camera"
+                    s.rejection_counts[SampleRejectionReason.NO_FACE.value] += 1
+                    return self._build_progress(s)
+        elif s.locked_target_bbox is None:
+            # Initial target acquisition: select the dominant primary face (largest area)
             valid_candidates.sort(key=lambda d: d.area, reverse=True)
             primary = valid_candidates[0]
-            competing_candidates = [
-                d for d in valid_candidates[1:] if d.area >= 0.35 * primary.area
+
+            # Check if multiple distinct faces are present in the initial frame
+            secondary_faces = [
+                d
+                for d in det_result.detections
+                if _compute_bbox_iou(d.bbox, primary.bbox) < 0.25
+                and (
+                    d.confidence >= 0.40
+                    and (d.area >= 0.08 * primary.area or min(d.bbox[2], d.bbox[3]) >= 24.0)
+                )
             ]
-            if len(competing_candidates) > 0:
+            if len(secondary_faces) > 0:
                 s.last_face_detected = True
                 s.last_face_bbox = primary.bbox
                 s.last_rejection_reason = SampleRejectionReason.MULTIPLE_FACES
                 s.last_rejection_details = (
-                    f"{len(competing_candidates) + 1} distinct faces detected in frame; "
-                    f"exactly one face required during enrollment"
+                    f"{len(secondary_faces) + 1} distinct faces detected in frame; "
+                    "exactly one face required during enrollment. Please ask other people to step away."
                 )
                 s.rejection_counts[SampleRejectionReason.MULTIPLE_FACES.value] += 1
                 return self._build_progress(s)
+
+            # Exactly one face present: lock onto enrolling subject
             target_detection = primary
+            s.locked_target_bbox = primary.bbox
+            s.target_lost_frames = 0
+        else:
+            # We have a locked target: match candidates against locked target
+            matches: list[tuple[float, FaceDetection]] = []
+            for cand in valid_candidates:
+                is_match, match_score = _match_detection_to_target(cand.bbox, s.locked_target_bbox)
+                if is_match:
+                    matches.append((match_score, cand))
+
+            if len(matches) > 0:
+                matches.sort(key=lambda m: m[0], reverse=True)
+                target_detection = matches[0][1]
+                # Smoothly update target lock
+                s.locked_target_bbox = target_detection.bbox
+                s.target_lost_frames = 0
+            else:
+                # Target face not tracked in this frame
+                s.last_face_detected = False
+                s.target_lost_frames += 1
+                if s.target_lost_frames >= 15:
+                    s.locked_target_bbox = None  # Reset lock after prolonged absence
+                s.last_rejection_reason = SampleRejectionReason.NO_FACE
+                s.last_rejection_details = "Enrolling target person not tracked; please face the camera"
+                s.rejection_counts[SampleRejectionReason.NO_FACE.value] += 1
+                return self._build_progress(s)
+
+            # Check for secondary competing or background faces
+            secondary_faces = [
+                d
+                for d in det_result.detections
+                if _compute_bbox_iou(d.bbox, target_detection.bbox) < 0.25
+                and (
+                    d.confidence >= 0.40
+                    and (
+                        d.area >= 0.08 * target_detection.area
+                        or min(d.bbox[2], d.bbox[3]) >= 24.0
+                    )
+                )
+            ]
+            if len(secondary_faces) > 0:
+                s.last_face_detected = True
+                s.last_face_bbox = target_detection.bbox
+                s.last_rejection_reason = SampleRejectionReason.MULTIPLE_FACES
+                s.last_rejection_details = (
+                    f"{len(secondary_faces) + 1} distinct faces detected in frame; "
+                    "exactly one face required during enrollment. Please ask other people to step away."
+                )
+                s.rejection_counts[SampleRejectionReason.MULTIPLE_FACES.value] += 1
+                return self._build_progress(s)
 
         s.last_face_detected = True
         s.last_face_bbox = target_detection.bbox

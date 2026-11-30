@@ -179,7 +179,7 @@ class FaceRecognizer(BaseFaceRecognizer):
         model_name: str = "SFace",
         model_version: str = "2021dec",
     ) -> None:
-        self._gallery = gallery or InMemoryGallery()
+        self._gallery = gallery if gallery is not None else InMemoryGallery()
         self._config = config or RecognitionConfig()
         self._model_name = model_name
         self._model_version = model_version
