@@ -132,6 +132,21 @@ class DialogueCoordinator:
         self._current_state: str = "idle"
         self._last_user_query: str = ""
         self._last_robot_response: str = ""
+        # Display record of the newest turn. The question and answer above always belong
+        # to _turn_id; writes carrying any other turn id are ignored.
+        self._turn_id: str = ""
+        self._turn_seq: int = 0
+        self._turn_status: str = ""
+        # Orders kiosk snapshots; instance id lets clients reset ordering after a restart.
+        self._instance_id: str = uuid.uuid4().hex
+        self._revision: int = 0
+        # Turns up to this sequence number have been interrupted and must stay silent.
+        self._interrupted_through_seq: int = 0
+        # Held for the whole of a speak() call so two turns never play over each other.
+        self._speech_lock = threading.Lock()
+        self._speaking_turn_id: str = ""
+        # Turn whose audio was stopped because a newer question arrived.
+        self._superseded_turn_id: str = ""
         self._state_callbacks: list[Callable[[str, dict[str, Any]], None]] = []
 
         # Active voice conversation session state
@@ -142,12 +157,31 @@ class DialogueCoordinator:
         # Inactivity timer for transitioning LISTENING -> IDLE (default 10s)
         self._inactivity_timer: threading.Timer | None = None
         self._inactivity_lock = threading.Lock()
-        self._is_interrupted: bool = False
 
         if self._shared_capture is not None:
             self._shared_capture.on_wake_word = self.on_wake_word_detected
 
         self._subscribe_events()
+
+    def sync_robot_assignment(self, robot: Any) -> bool:
+        """Apply the robot's assigned knowledge mode to retrieval and the LLM persona."""
+        apply = getattr(self._knowledge_service, "apply_robot_assignment", None)
+        if robot is None or not callable(apply) or apply(robot) is not True:
+            return False
+        update = getattr(self._llm_provider, "update_system_instruction", None)
+        if callable(update):
+            from dh360_hi.integrations.eliva.adapters import build_kbcon_system_instruction
+
+            language = getattr(robot, "language", None)
+            update(
+                build_kbcon_system_instruction(
+                    institution_type=self._knowledge_service.institution_type,
+                    institution_name=self._knowledge_service.institution_name,
+                    target_language=language if language in VALID_LANGUAGES else "bn",
+                    knowledge_mode_id=self._knowledge_service.active_mode_id,
+                )
+            )
+        return True
 
     # ------------------------------------------------------------------
     # Properties & Kiosk State
@@ -214,17 +248,98 @@ class DialogueCoordinator:
             if callback in self._state_callbacks:
                 self._state_callbacks.remove(callback)
 
-    def _set_state(self, state: str, **metadata: Any) -> None:
-        """Update current interaction state and notify registered listeners."""
+    def _set_state(self, state: str, *, only_for_turn: str = "", **metadata: Any) -> None:
+        """Update current interaction state and notify registered listeners.
+
+        With ``only_for_turn`` the change is dropped if a newer turn has started; the
+        check and the write happen under one lock.
+        """
         normalized = state.lower()
         with self._state_lock:
+            if only_for_turn and only_for_turn != self._turn_id:
+                return
             self._current_state = normalized
+            self._revision += 1
             callbacks = list(self._state_callbacks)
         for cb in callbacks:
             try:
                 cb(normalized, metadata)
             except Exception as exc:
                 logger.debug("DialogueCoordinator: state callback error: %s", exc)
+
+    def display_snapshot(self) -> dict[str, Any]:
+        """Return state, question and answer read atomically for one and the same turn."""
+        with self._state_lock:
+            return {
+                "state": "muted" if self._is_microphone_muted else self._current_state,
+                "is_muted": self._is_microphone_muted,
+                "turn_id": self._turn_id,
+                "turn_seq": self._turn_seq,
+                "turn_status": self._turn_status,
+                "last_user_query": self._last_user_query,
+                "last_robot_response": self._last_robot_response,
+                "instance_id": self._instance_id,
+                "revision": self._revision,
+            }
+
+    def _begin_turn(self, prompt: str) -> tuple[str, int]:
+        """Register a new question, clearing the previous answer from the display."""
+        self._stop_earlier_speech()
+        with self._state_lock:
+            self._turn_seq += 1
+            self._turn_id = uuid.uuid4().hex
+            self._turn_status = "waiting"
+            self._last_user_query = prompt
+            self._last_robot_response = ""
+            self._revision += 1
+            return self._turn_id, self._turn_seq
+
+    def _update_turn(self, turn_id: str, status: str, response: str | None = None) -> bool:
+        """Update the displayed turn. Late writes from an older turn are ignored."""
+        with self._state_lock:
+            if turn_id != self._turn_id:
+                return False
+            self._turn_status = status
+            if response is not None:
+                self._last_robot_response = response
+            self._revision += 1
+            return True
+
+    def _fail_pending_turn(self) -> None:
+        """Mark a turn that raised before producing an answer, so it never stays pending."""
+        with self._state_lock:
+            if self._turn_status not in ("waiting", "receiving"):
+                return
+            turn_id = self._turn_id
+            self._turn_status = "failed"
+        self._set_state("error", only_for_turn=turn_id)
+
+    def _is_turn_interrupted(self, turn_seq: int) -> bool:
+        with self._state_lock:
+            return turn_seq <= self._interrupted_through_seq
+
+    def _stop_earlier_speech(self) -> None:
+        """Stop an earlier turn's audio and wait for it, before a new question is shown."""
+        with self._state_lock:
+            speaking = self._speaking_turn_id
+            if speaking:
+                # Also covers speech that is still being synthesised.
+                self._interrupted_through_seq = self._turn_seq
+                self._superseded_turn_id = speaking
+        if not speaking or self._tts_provider is None:
+            return
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with contextlib.suppress(Exception):
+                self._tts_provider.interrupt()
+            if self._speech_lock.acquire(timeout=0.05):
+                self._speech_lock.release()
+                break
+        else:
+            logger.warning("DialogueCoordinator: earlier speech did not stop in time")
+        with self._state_lock:
+            if self._speaking_turn_id == speaking:
+                self._speaking_turn_id = ""
 
     def _arm_inactivity_timer(self) -> None:
         """Arm or reset the inactivity timer (default 10s) in LISTENING mode."""
@@ -345,11 +460,7 @@ class DialogueCoordinator:
                     and self._is_active_voice_session
                     and not self._is_microphone_muted
                 ):
-                    self._current_state = "listening"
-                    callbacks = list(self._state_callbacks)
-                    for cb in callbacks:
-                        with contextlib.suppress(Exception):
-                            cb("listening", {})
+                    self._set_state("listening")
 
             # Listen for utterance from STT (blocks until endpoint detection or silence timeout)
             raw_text = ""
@@ -402,6 +513,7 @@ class DialogueCoordinator:
                 )
             except Exception as exc:
                 logger.error("DialogueCoordinator: error executing voice turn: %s", exc)
+                self._fail_pending_turn()
 
             with self._state_lock:
                 if (
@@ -411,11 +523,7 @@ class DialogueCoordinator:
                 ):
                     break
                 # Keep in listening state for follow-up questions
-                self._current_state = "listening"
-                callbacks = list(self._state_callbacks)
-                for cb in callbacks:
-                    with contextlib.suppress(Exception):
-                        cb("listening", {})
+                self._set_state("listening")
 
             # Reset inactivity timer after answering so user has full timeout for follow-up
             self._arm_inactivity_timer()
@@ -666,8 +774,10 @@ class DialogueCoordinator:
         """Abort active speech synthesis playback and microphone listening immediately, forcing IDLE."""
         self._cancel_inactivity_timer()
         with self._state_lock:
-            self._is_interrupted = True
+            self._interrupted_through_seq = self._turn_seq
             self._is_active_voice_session = False
+            if self._turn_status in ("waiting", "receiving", "ready", "speaking"):
+                self._turn_status = "interrupted"
 
         if self._tts_provider is not None:
             with contextlib.suppress(Exception):
@@ -728,8 +838,9 @@ class DialogueCoordinator:
             from dh360_hi.backend.robot_registry import RobotRegistry
 
             active_robot = RobotRegistry.get_instance().get_active_robot()
+            self.sync_robot_assignment(active_robot)
         except Exception:
-            pass
+            logger.warning("Could not apply active robot configuration", exc_info=True)
 
         effective_robot_id = robot_id or (active_robot.robot_id if active_robot else None)
         effective_tenant_id = tenant_id or (active_robot.tenant_id if active_robot else None)
@@ -913,9 +1024,8 @@ class DialogueCoordinator:
                     metadata={"error": "EMPTY_UTTERANCE"},
                 )
 
-            with self._state_lock:
-                self._last_user_query = prompt_text
-            self._set_state("thinking", user_text=prompt_text)
+            turn_id, turn_seq = self._begin_turn(prompt_text)
+            self._set_state("thinking", turn_id=turn_id)
 
             # 2. Check fresh authorization snapshot and obtain isolated session history
             active_auth: AuthorizationSession | None = None
@@ -1142,12 +1252,15 @@ class DialogueCoordinator:
                         "DialogueCoordinator: session %s ended or replaced during turn execution",
                         originating_session_id,
                     )
+                    fallback = get_fallback_message("llm_error", target_lang)
+                    self._update_turn(turn_id, "failed", fallback)
+                    self._set_state("idle", turn_id=turn_id)
                     return DialogueTurn(
                         role="model",
-                        text=get_fallback_message("llm_error", target_lang),
+                        text=fallback,
                         language=target_lang,
                         timestamp=now if now is not None else time.time(),
-                        metadata={"error": "SESSION_TERMINATED"},
+                        metadata={"error": "SESSION_TERMINATED", "turn_id": turn_id},
                     )
 
                 # Check 2: Did the identified subject change during generation?
@@ -1158,12 +1271,15 @@ class DialogueCoordinator:
                         originating_person_id,
                         self._session_state.person_id,
                     )
+                    fallback = get_fallback_message("unauthorized", target_lang)
+                    self._update_turn(turn_id, "failed", fallback)
+                    self._set_state("idle", turn_id=turn_id)
                     return DialogueTurn(
                         role="model",
-                        text=get_fallback_message("unauthorized", target_lang),
+                        text=fallback,
                         language=target_lang,
                         timestamp=now if now is not None else time.time(),
-                        metadata={"error": "IDENTITY_CHANGED"},
+                        metadata={"error": "IDENTITY_CHANGED", "turn_id": turn_id},
                     )
 
                 # Check 3: If turn received privileged context, revalidate authorization freshness
@@ -1207,7 +1323,7 @@ class DialogueCoordinator:
                 )
 
             # 6. Playback audio via TTSProvider (outside state lock)
-            metadata: dict[str, Any] = {}
+            metadata: dict[str, Any] = {"turn_id": turn_id}
             if prompt_text:
                 metadata["user_text"] = prompt_text
             if user_text is None:
@@ -1231,34 +1347,52 @@ class DialogueCoordinator:
             )
             metadata["speak_response"] = bool(should_speak)
 
-            if should_speak and self._tts_provider is not None and not self._is_interrupted:
-                self._set_state("answering", response_text=response_text)
-                if self._stt_provider is not None:
-                    with contextlib.suppress(Exception):
-                        self._stt_provider.hold()
-                if self._shared_capture is not None and hasattr(self._shared_capture, "pause_for_playback"):
-                    with contextlib.suppress(Exception):
-                        self._shared_capture.pause_for_playback()
+            # The final answer is stored against this turn before any audio starts, so every
+            # snapshot taken during playback shows the text being spoken.
+            self._update_turn(turn_id, "ready", response_text)
 
-                try:
-                    self._tts_provider.speak(
-                        response_text, language=target_lang, blocking=blocking_tts
-                    )
-                except (TTSProviderError, ProviderError) as exc:
-                    logger.warning("DialogueCoordinator: TTS playback failed: %s", exc)
-                    metadata["tts_error"] = True
-                    metadata["tts_error_code"] = exc.code
-                except Exception as exc:
-                    logger.exception("DialogueCoordinator: unhandled error in TTS: %s", exc)
-                    metadata["tts_error"] = True
-                finally:
-                    if self._shared_capture is not None and hasattr(self._shared_capture, "resume_after_playback"):
-                        with contextlib.suppress(Exception):
-                            self._shared_capture.resume_after_playback()
-                    if self._stt_provider is not None:
-                        with contextlib.suppress(Exception):
-                            if not self._is_interrupted:
-                                self._stt_provider.release()
+            if should_speak and self._tts_provider is not None:
+                with self._speech_lock:
+                    if not self._is_turn_interrupted(turn_seq):
+                        with self._state_lock:
+                            self._speaking_turn_id = turn_id
+                        self._update_turn(turn_id, "speaking")
+                        self._set_state("answering", turn_id=turn_id)
+                        if self._stt_provider is not None:
+                            with contextlib.suppress(Exception):
+                                self._stt_provider.hold()
+                        if self._shared_capture is not None and hasattr(
+                            self._shared_capture, "pause_for_playback"
+                        ):
+                            with contextlib.suppress(Exception):
+                                self._shared_capture.pause_for_playback()
+
+                        try:
+                            self._tts_provider.speak(
+                                response_text, language=target_lang, blocking=blocking_tts
+                            )
+                        except (TTSProviderError, ProviderError) as exc:
+                            logger.warning("DialogueCoordinator: TTS playback failed: %s", exc)
+                            metadata["tts_error"] = True
+                            metadata["tts_error_code"] = exc.code
+                        except Exception as exc:
+                            logger.exception("DialogueCoordinator: unhandled error in TTS: %s", exc)
+                            metadata["tts_error"] = True
+                        finally:
+                            # Non-blocking playback outlives speak(); stay marked as speaking
+                            # so the next question can stop it.
+                            if blocking_tts:
+                                with self._state_lock:
+                                    self._speaking_turn_id = ""
+                            if self._shared_capture is not None and hasattr(
+                                self._shared_capture, "resume_after_playback"
+                            ):
+                                with contextlib.suppress(Exception):
+                                    self._shared_capture.resume_after_playback()
+                            if self._stt_provider is not None:
+                                with contextlib.suppress(Exception):
+                                    if not self._is_turn_interrupted(turn_seq):
+                                        self._stt_provider.release()
 
             # 7. Record and return model turn (inside state lock)
             model_turn = DialogueTurn(
@@ -1269,16 +1403,19 @@ class DialogueCoordinator:
                 metadata=metadata,
             )
 
+            interrupted = self._is_turn_interrupted(turn_seq)
+            self._update_turn(
+                turn_id,
+                "interrupted" if interrupted else ("failed" if error_code else "completed"),
+            )
             with self._state_lock:
-                self._last_robot_response = response_text
                 if (
                     self._session_state is not None
                     and self._session_state.session_id == originating_session_id
                     and self._session_state.person_id == originating_person_id
                 ):
                     self._session_state.add_turn(model_turn, now=now)
-                if self._is_interrupted:
-                    self._is_interrupted = False
+                if interrupted:
                     self._is_active_voice_session = False
                     final_state = "muted" if self._is_microphone_muted else "idle"
                     should_arm_timer = False
@@ -1290,7 +1427,7 @@ class DialogueCoordinator:
                     )
                     should_arm_timer = (final_state == "listening")
 
-            self._set_state(final_state)
+            self._set_state(final_state, turn_id=turn_id)
             if should_arm_timer:
                 self._arm_inactivity_timer()
 
@@ -1311,16 +1448,20 @@ class DialogueCoordinator:
         Prevents blocking the FastAPI asynchronous event loop when invoking
         synchronous speech or LLM APIs.
         """
-        return await asyncio.to_thread(
-            self.handle_turn,
-            user_text=user_text,
-            language=language,
-            speak_response=speak_response,
-            blocking_tts=blocking_tts,
-            now=now,
-            tenant_id=tenant_id,
-            robot_id=robot_id,
-        )
+        try:
+            return await asyncio.to_thread(
+                self.handle_turn,
+                user_text=user_text,
+                language=language,
+                speak_response=speak_response,
+                blocking_tts=blocking_tts,
+                now=now,
+                tenant_id=tenant_id,
+                robot_id=robot_id,
+            )
+        except Exception:
+            self._fail_pending_turn()
+            raise
 
     def handle_turn_stream(
         self,
@@ -1341,8 +1482,9 @@ class DialogueCoordinator:
             from dh360_hi.backend.robot_registry import RobotRegistry
 
             active_robot = RobotRegistry.get_instance().get_active_robot()
+            self.sync_robot_assignment(active_robot)
         except Exception:
-            pass
+            logger.warning("Could not apply active robot configuration", exc_info=True)
 
         effective_robot_id = robot_id or (active_robot.robot_id if active_robot else None)
         effective_tenant_id = tenant_id or (active_robot.tenant_id if active_robot else None)
@@ -1518,9 +1660,8 @@ class DialogueCoordinator:
                 }
                 return
 
-            with self._state_lock:
-                self._last_user_query = prompt_text
-            self._set_state("thinking", user_text=prompt_text)
+            turn_id, turn_seq = self._begin_turn(prompt_text)
+            self._set_state("thinking", turn_id=turn_id)
 
             active_auth = None
             requested_person_id = None
@@ -1585,6 +1726,7 @@ class DialogueCoordinator:
             yield {
                 "event": "metadata",
                 "data": {
+                    "turn_id": turn_id,
                     "user_text": prompt_text,
                     "language": target_lang,
                     "is_privileged": was_privileged,
@@ -1633,15 +1775,15 @@ class DialogueCoordinator:
 
             if direct_response is not None and not is_mock_llm:
                 full_response_text = direct_response
-                yield {"event": "token", "data": {"token": direct_response}}
+                yield {"event": "token", "data": {"turn_id": turn_id, "token": direct_response}}
             elif self._llm_provider is None:
                 if direct_response is not None:
                     full_response_text = direct_response
-                    yield {"event": "token", "data": {"token": direct_response}}
+                    yield {"event": "token", "data": {"turn_id": turn_id, "token": direct_response}}
                 else:
                     full_response_text = get_fallback_message("llm_error", target_lang)
                     error_code = "LLM_UNAVAILABLE"
-                    yield {"event": "token", "data": {"token": full_response_text}}
+                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
             else:
                 try:
                     stream_fn = getattr(self._llm_provider, "generate_response_stream", None)
@@ -1654,8 +1796,9 @@ class DialogueCoordinator:
                         )
                         for token in stream_iter:
                             if token:
+                                self._update_turn(turn_id, "receiving")
                                 full_response_text += token
-                                yield {"event": "token", "data": {"token": token}}
+                                yield {"event": "token", "data": {"turn_id": turn_id, "token": token}}
                     else:
                         full_response_text = self._llm_provider.generate_response(
                             prompt=prompt_text,
@@ -1663,24 +1806,24 @@ class DialogueCoordinator:
                             language=target_lang,
                             session_history=history_snapshot,
                         )
-                        yield {"event": "token", "data": {"token": full_response_text}}
+                        yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
                 except (ProviderNetworkError, ProviderTimeoutError) as exc:
                     full_response_text = get_fallback_message("network_error", target_lang)
                     error_code = exc.code
-                    yield {"event": "token", "data": {"token": full_response_text}}
+                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
                 except ProviderQuotaExhaustedError as exc:
                     full_response_text = get_fallback_message("quota_exhausted", target_lang)
                     error_code = exc.code
-                    yield {"event": "token", "data": {"token": full_response_text}}
+                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
                 except (LLMProviderError, ProviderError) as exc:
                     full_response_text = get_fallback_message("llm_error", target_lang)
                     error_code = exc.code
-                    yield {"event": "token", "data": {"token": full_response_text}}
+                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
                 except Exception as exc:
                     logger.exception("DialogueCoordinator: streaming generation failed: %s", exc)
                     full_response_text = get_fallback_message("llm_error", target_lang)
                     error_code = "LLM_ERROR"
-                    yield {"event": "token", "data": {"token": full_response_text}}
+                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
 
             with self._state_lock:
                 session_alive = (
@@ -1696,6 +1839,7 @@ class DialogueCoordinator:
                 error_code = "SESSION_TERMINATED" if not session_alive else "PERSON_MISMATCH"
 
             turn_metadata: dict[str, Any] = {
+                "turn_id": turn_id,
                 "session_id": originating_session_id,
                 "is_privileged": was_privileged,
                 "user_text": prompt_text,
@@ -1712,8 +1856,8 @@ class DialogueCoordinator:
                 metadata=turn_metadata,
             )
 
+            self._update_turn(turn_id, "failed" if error_code else "ready", full_response_text)
             with self._state_lock:
-                self._last_robot_response = full_response_text
                 if (
                     self._session_state is not None
                     and self._session_state.session_id == originating_session_id
@@ -1725,13 +1869,18 @@ class DialogueCoordinator:
                     if self._is_microphone_muted
                     else ("error" if error_code else "listening")
                 )
-            self._set_state(final_state)
+            self._set_state(final_state, turn_id=turn_id)
             if final_state == "listening":
                 self._arm_inactivity_timer()
+
+            will_speak = bool(speak_response and not error_code and self._tts_provider)
+            if not will_speak and not error_code:
+                self._update_turn(turn_id, "completed")
 
             yield {
                 "event": "done",
                 "data": {
+                    "turn_id": turn_id,
                     "role": "model",
                     "text": full_response_text,
                     "language": target_lang,
@@ -1740,52 +1889,79 @@ class DialogueCoordinator:
                 },
             }
 
-            if speak_response and not error_code and self._tts_provider:
-                def _safe_stream_speak():
-                    with self._state_lock:
-                        if self._is_interrupted:
-                            self._is_interrupted = False
-                            self._is_active_voice_session = False
-                            self._set_state("idle")
-                            return
-
-                    if self._shared_capture is not None and hasattr(self._shared_capture, "pause_for_playback"):
-                        with contextlib.suppress(Exception):
-                            self._shared_capture.pause_for_playback()
-                    if self._stt_provider is not None:
-                        with contextlib.suppress(Exception):
-                            self._stt_provider.hold()
-                    self._set_state("answering", response_text=full_response_text)
-                    try:
-                        self._tts_provider.speak(full_response_text, target_lang, blocking=True)
-                    except Exception as e:
-                        logger.warning("Stream TTS speak failed: %s", e)
-                    finally:
-                        if self._shared_capture is not None and hasattr(self._shared_capture, "resume_after_playback"):
-                            with contextlib.suppress(Exception):
-                                self._shared_capture.resume_after_playback()
-                        with self._state_lock:
-                            if self._is_interrupted:
-                                self._is_interrupted = False
-                                self._is_active_voice_session = False
-                                final_st = "muted" if self._is_microphone_muted else "idle"
-                                should_arm = False
-                            else:
-                                if self._stt_provider is not None:
-                                    with contextlib.suppress(Exception):
-                                        self._stt_provider.release()
-                                final_st = "muted" if self._is_microphone_muted else "listening"
-                                should_arm = (final_st == "listening")
-
-                        self._set_state(final_st)
-                        if should_arm:
-                            self._arm_inactivity_timer()
-
+            if will_speak:
                 threading.Thread(
-                    target=_safe_stream_speak,
+                    target=self._speak_stream_turn,
+                    args=(turn_id, turn_seq, full_response_text, target_lang),
                     daemon=True,
                     name="KBCON-StreamTTS",
                 ).start()
+
+    def _speak_stream_turn(
+        self, turn_id: str, turn_seq: int, text: str, language: SupportedLanguage
+    ) -> None:
+        """Play one streamed turn's answer unless it was interrupted or superseded."""
+        if self._tts_provider is None:
+            return
+        with self._speech_lock:
+            with self._state_lock:
+                stale = turn_id != self._turn_id
+                interrupted = turn_seq <= self._interrupted_through_seq
+                if not stale and not interrupted:
+                    self._speaking_turn_id = turn_id
+            if stale:
+                return
+            if interrupted:
+                self._update_turn(turn_id, "interrupted")
+                return
+
+            if self._shared_capture is not None and hasattr(
+                self._shared_capture, "pause_for_playback"
+            ):
+                with contextlib.suppress(Exception):
+                    self._shared_capture.pause_for_playback()
+            if self._stt_provider is not None:
+                with contextlib.suppress(Exception):
+                    self._stt_provider.hold()
+            self._update_turn(turn_id, "speaking")
+            self._set_state("answering", turn_id=turn_id)
+            failed = False
+            try:
+                self._tts_provider.speak(text, language, blocking=True)
+            except Exception as e:
+                failed = True
+                logger.warning("Stream TTS speak failed: %s", e)
+            finally:
+                if self._shared_capture is not None and hasattr(
+                    self._shared_capture, "resume_after_playback"
+                ):
+                    with contextlib.suppress(Exception):
+                        self._shared_capture.resume_after_playback()
+                with self._state_lock:
+                    self._speaking_turn_id = ""
+                    stale = turn_id != self._turn_id
+                    interrupted = turn_seq <= self._interrupted_through_seq
+
+        # A newer question owns the display and the state machine from here on.
+        with self._state_lock:
+            stale = stale or turn_id == self._superseded_turn_id
+        if stale:
+            return
+        self._update_turn(
+            turn_id, "interrupted" if interrupted else ("failed" if failed else "completed")
+        )
+        with self._state_lock:
+            if interrupted:
+                self._is_active_voice_session = False
+                final_st = "muted" if self._is_microphone_muted else "idle"
+            else:
+                final_st = "muted" if self._is_microphone_muted else "listening"
+        if not interrupted and self._stt_provider is not None:
+            with contextlib.suppress(Exception):
+                self._stt_provider.release()
+        self._set_state(final_st, only_for_turn=turn_id)
+        if final_st == "listening":
+            self._arm_inactivity_timer()
 
     async def handle_turn_stream_async(
         self,
@@ -1813,6 +1989,7 @@ class DialogueCoordinator:
                 ):
                     loop.call_soon_threadsafe(queue.put_nowait, item)
             except Exception as exc:
+                self._fail_pending_turn()
                 loop.call_soon_threadsafe(
                     queue.put_nowait,
                     {"event": "error", "data": {"error": "INTERNAL_ERROR", "message": str(exc)}},

@@ -12,6 +12,7 @@ from dh360_hi.application.factory import create_interaction_service
 from dh360_hi.application.loader import load_config
 from dh360_hi.application.service import HumanInteractionService
 from dh360_hi.backend.knowledge_service import KnowledgeService
+from dh360_hi.backend.robot_registry import RobotRegistry
 from dh360_hi.contracts.errors import ApplicationError, ServiceUnavailableError
 
 
@@ -73,6 +74,7 @@ def get_knowledge_service(request: Request) -> KnowledgeService:
     svc = cast(HumanInteractionService | None, getattr(request.app.state, "service", None))
     person_svc = getattr(svc, "person_service", None) if svc is not None else None
     knowledge_svc = KnowledgeService(person_service=person_svc)
+    knowledge_svc.apply_robot_assignment(RobotRegistry.get_instance().get_active_robot())
     request.app.state.knowledge_service = knowledge_svc
     return knowledge_svc
 

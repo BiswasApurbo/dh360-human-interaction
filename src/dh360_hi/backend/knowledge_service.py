@@ -494,6 +494,9 @@ class KnowledgeService:
                             logger.warning("Failed to initialize persistent knowledge template")
 
         self._public_facts: list[PublicFact] = []
+        # True once a provisioned robot record drives the active mode. From then on the
+        # persisted settings below are only a mirror of that assignment, never a source.
+        self._is_robot_bound = False
 
         # Resolve persistent institution settings and knowledge mode
         resolved_type = institution_type
@@ -578,6 +581,74 @@ class KnowledgeService:
         """Active institution knowledge mode ID."""
         return self._active_mode_id
 
+    @property
+    def is_robot_bound(self) -> bool:
+        """Whether the active mode is dictated by the local robot's persisted assignment."""
+        return self._is_robot_bound
+
+    def _find_mode_record(self, mode_id: str) -> Any:
+        """Look up a mode in the repository, falling back to the built-in catalogue."""
+        from dh360_hi.backend.institution_profiles import BUILTIN_MODE_MAP
+
+        repo = getattr(self._person_service, "repository", None) or getattr(
+            self._person_service, "_repository", None
+        )
+        record = None
+        if repo is not None and hasattr(repo, "get_knowledge_mode"):
+            record = repo.get_knowledge_mode(mode_id)
+        return record if record is not None else BUILTIN_MODE_MAP.get(mode_id)
+
+    def apply_robot_assignment(self, robot: Any) -> bool:
+        """Follow the local robot's authoritative ``knowledge_mode_id``.
+
+        A missing, unknown or category-incompatible assignment leaves the robot with no
+        institution mode (only general knowledge). Unprovisioned devices are ignored.
+
+        Returns:
+            True when the active mode, institution or binding changed.
+        """
+        robot_id = getattr(robot, "robot_id", None)
+        if not isinstance(robot_id, str) or robot_id in ("", "UNPROVISIONED"):
+            return False
+
+        category = getattr(robot, "category", "institution")
+        mode_id = getattr(robot, "knowledge_mode_id", None)
+        record = self._find_mode_record(mode_id) if mode_id else None
+        required = "clinic" if category == "healthcare" else "university"
+        if record is not None and self._normalize_institution_type(record.category) != required:
+            record = None
+
+        target_mode = mode_id if record is not None else None
+        target_name = record.name if record is not None else ""
+
+        with self._io_lock:
+            changed = (
+                not self._is_robot_bound
+                or self._active_mode_id != target_mode
+                or self._institution_type != required
+                or self._institution_name != target_name
+            )
+            if not changed:
+                return False
+            self._is_robot_bound = True
+            self._active_mode_id = target_mode
+            self._institution_type = required
+            self._institution_name = target_name
+            self._load_public_facts_unlocked()
+
+        if self._person_service is not None:
+            try:
+                self._person_service.set_setting("knowledge_mode_id", target_mode or "")
+                self._person_service.set_setting("institution_type", required)
+                self._person_service.set_setting("institution_name", target_name)
+            except Exception:
+                logger.exception("Failed to mirror robot knowledge assignment to repository")
+
+        logger.info(
+            "Knowledge mode now follows robot '%s' assignment: %s", robot_id, target_mode or "none"
+        )
+        return True
+
     def set_institution(self, institution_type: str, institution_name: str = "") -> None:
         """Update active institution configuration, persist to database, and reload knowledge."""
         self._institution_type = self._normalize_institution_type(institution_type)
@@ -652,7 +723,10 @@ class KnowledgeService:
 
     def _load_public_facts_unlocked(self) -> None:
         """Load public institutional facts from repository (or CSV fallback)."""
-        self._public_facts.clear()
+        facts: list[PublicFact] = []
+        # A robot with no assigned mode gets general knowledge only. Without this guard an
+        # empty mode filter would return every institution's documents.
+        unassigned = self._is_robot_bound and not self._active_mode_id
 
         # 1. Attempt loading from SQLite repository if available
         repo = getattr(self._person_service, "repository", None) or getattr(
@@ -668,6 +742,8 @@ class KnowledgeService:
                 db_items = repo.list_knowledge_items(
                     mode_id=self._active_mode_id, include_general=True
                 )
+                if unassigned:
+                    db_items = [it for it in db_items if it.mode_id in (None, "general")]
                 if not db_items and self._active_mode_id:
                     from dh360_hi.backend.institution_profiles import BUILTIN_KNOWLEDGE_ITEMS
 
@@ -675,9 +751,9 @@ class KnowledgeService:
                         it for it in BUILTIN_KNOWLEDGE_ITEMS if it.mode_id == self._active_mode_id
                     ]
 
-                if db_items:
+                if db_items or unassigned:
                     for it in db_items:
-                        self._public_facts.append(
+                        facts.append(
                             PublicFact(
                                 question_en=it.question_en,
                                 answer_en=it.answer_en,
@@ -693,7 +769,7 @@ class KnowledgeService:
                     loaded_from_repo = True
                     logger.info(
                         "Loaded %d public facts for mode '%s' from repository",
-                        len(self._public_facts),
+                        len(facts),
                         self._active_mode_id,
                     )
             except Exception:
@@ -731,9 +807,15 @@ class KnowledgeService:
 
                             if ((q_en and a_en) or (q_bn and a_bn)) and (
                                 (row_mode and row_mode == self._active_mode_id)
-                                or (not row_mode and row_type in ("general", self._institution_type))
+                                or (
+                                    not row_mode
+                                    and (
+                                        row_type == "general"
+                                        or (not unassigned and row_type == self._institution_type)
+                                    )
+                                )
                             ):
-                                self._public_facts.append(
+                                facts.append(
                                     PublicFact(
                                         question_en=q_en,
                                         answer_en=a_en,
@@ -748,12 +830,14 @@ class KnowledgeService:
                                 )
                     logger.info(
                         "Loaded %d public facts for mode '%s' from %s",
-                        len(self._public_facts),
+                        len(facts),
                         self._institution_type,
                         self._csv_path,
                     )
                 except Exception:
                     logger.exception("Failed to load knowledge CSV from %s", self._csv_path)
+
+        self._public_facts = facts
 
     def _load_public_facts(self) -> None:
         """Thread-safe public facts loader."""
