@@ -293,6 +293,49 @@ export const ALLOWED_DH360_RULES: RouteRule[] = [
     minRole: "admin",
     scope: "knowledge:manage",
   },
+  // Institution-Based Knowledge Modes & Scoped Items
+  {
+    name: "knowledge_modes_collection",
+    pattern: /^\/knowledge\/modes\/?$/,
+    allowedMethods: ["GET", "POST"],
+    minRole: "admin",
+    scope: "knowledge:manage",
+  },
+  {
+    name: "knowledge_active_mode",
+    pattern: /^\/knowledge\/active-mode\/?$/,
+    allowedMethods: ["GET"],
+    minRole: "admin",
+    scope: "knowledge:manage",
+  },
+  {
+    name: "knowledge_modes_activate",
+    pattern: /^\/knowledge\/modes\/([A-Za-z0-9_-]+)\/activate\/?$/,
+    allowedMethods: ["POST"],
+    minRole: "admin",
+    scope: "knowledge:manage",
+  },
+  {
+    name: "knowledge_modes_entity",
+    pattern: /^\/knowledge\/modes\/([A-Za-z0-9_-]+)\/?$/,
+    allowedMethods: ["GET", "PUT", "PATCH", "DELETE"],
+    minRole: "admin",
+    scope: "knowledge:manage",
+  },
+  {
+    name: "knowledge_mode_items_collection",
+    pattern: /^\/knowledge\/modes\/([A-Za-z0-9_-]+)\/items\/?$/,
+    allowedMethods: ["GET", "POST"],
+    minRole: "admin",
+    scope: "knowledge:manage",
+  },
+  {
+    name: "knowledge_mode_item_entity",
+    pattern: /^\/knowledge\/modes\/([A-Za-z0-9_-]+)\/items\/([A-Za-z0-9_-]+)\/?$/,
+    allowedMethods: ["GET", "PUT", "PATCH", "DELETE"],
+    minRole: "admin",
+    scope: "knowledge:manage",
+  },
 
   // System Settings & Institution Configuration
   {

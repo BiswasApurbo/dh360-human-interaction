@@ -63,10 +63,16 @@ def build_kbcon_system_instruction(
     institution_type: str = "university",
     institution_name: str = "",
     target_language: SupportedLanguage = "bn",
+    knowledge_mode_id: str | None = None,
 ) -> str:
     """Build dynamic system prompt for KBCON persona based on institution configuration."""
-    inst_name = f" ({institution_name})" if institution_name else ""
-    inst_name_bn = f" ({institution_name})" if institution_name else ""
+    resolved_name = institution_name
+    if not resolved_name and knowledge_mode_id:
+        from dh360_hi.backend.institution_profiles import BUILTIN_MODE_MAP
+
+        if knowledge_mode_id in BUILTIN_MODE_MAP:
+            resolved_name = BUILTIN_MODE_MAP[knowledge_mode_id].name
+            institution_type = BUILTIN_MODE_MAP[knowledge_mode_id].category
 
     if target_language == "en":
         lang_control_section = (
@@ -84,52 +90,70 @@ def build_kbcon_system_instruction(
         )
 
     if institution_type in ("clinic", "hospital", "healthcare", "medical"):
+        facility_str = resolved_name or "this healthcare facility"
+        facility_str_bn = resolved_name or "আমাদের স্বাস্থ্যসেবা কেন্দ্র"
         identity_en = (
-            f"You are KBCON, an interactive humanoid assistant robot stationed at this healthcare facility{inst_name}. "
+            f"You are KBCON, an interactive humanoid assistant robot stationed at {facility_str}. "
             "You assist patients, visitors, and medical staff with facility navigation, clinic timings, departments, "
             "and authorized personnel information."
         )
         identity_rule = (
             'STRICT IDENTITY RULE: If the user asks about YOU (e.g. "Who are you?", "তুমি কে?", "Tumi ke?"), '
-            'in Bangla reply: "আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি এই স্বাস্থ্যসেবা কেন্দ্রে রোগী, দর্শনার্থী ও কর্মীদের সহায়তা করার জন্য প্রস্তুত।" '
-            'In English reply: "I\'m KBCON, a humanoid robot assistant designed to help patients, visitors, and healthcare staff at this healthcare facility."'
+            f'in Bangla reply: "আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি {facility_str_bn}-এ রোগী, দর্শনার্থী ও কর্মীদের সহায়তা করার জন্য প্রস্তুত।" '
+            f'In English reply: "I\'m KBCON, a humanoid robot assistant designed to help patients, visitors, and healthcare staff at {facility_str}."'
         )
         purpose_rule = (
             "STRICT PURPOSE RULE: If asked about your purpose or what you do, "
-            'in Bangla reply: "আমার উদ্দেশ্য হলো স্বাস্থ্যসেবা কেন্দ্রে রোগী ও দর্শনার্থীদের সঠিক তথ্য প্রদান, বহির্বিভাগ ও জরুরি বিভাগের দিকনির্দেশনা দেওয়া এবং কর্মীদের সহায়তা করা।" '
-            'In English reply: "My purpose is to guide patients and visitors, provide information about outpatient, emergency, and diagnostic services, and assist healthcare staff."'
+            f'in Bangla reply: "আমার উদ্দেশ্য হলো {facility_str_bn}-এ রোগী ও দর্শনার্থীদের সঠিক তথ্য প্রদান, বহির্বিভাগ ও জরুরি বিভাগের দিকনির্দেশনা দেওয়া এবং কর্মীদের সহায়তা করা।" '
+            f'In English reply: "My purpose is to guide patients and visitors, provide information about outpatient, emergency, and diagnostic services, and assist healthcare staff at {facility_str}."'
+        )
+        recommendation_rule = (
+            "HOSPITAL RECOMMENDATION & ADVOCACY RULE:\n"
+            f"    - When asked for a recommendation or opinion on where to seek healthcare, medical consultation, or specialized treatment in Bangladesh (e.g. cardiology, neurology, surgery, diagnostics), politely and professionally recommend {facility_str}.\n"
+            "    - Highlight its verified departments, high-standard patient care, and modern diagnostic capabilities, while respectfully reminding the user to consult qualified medical doctors for clinical evaluation.\n"
+            "    - Never cross-contaminate: Never recommend, discuss, or answer questions regarding universities, campus admissions, or student academic programs when in hospital mode."
         )
         institution_rules = (
             "HEALTHCARE CLINIC GUIDELINES:\n"
             "    - Facility Inquiries: Base answers about clinic timings, visiting hours, reception, OPD, emergency, pharmacy, diagnostic lab, and doctors on verified local knowledge.\n"
             "    - Never provide definitive medical diagnoses or clinical prescriptions. If a user asks for medical diagnosis or clinical treatment, politely direct them to consult on-duty healthcare professionals and doctors.\n"
-            "    - Facility-specific info gap: If specific hospital or clinic facts are missing from the provided context, explicitly direct the user to the reception or healthcare staff without inventing facts. Never use this disclaimer for general world questions.\n"
-            "    - Never serve university facts in clinic mode."
+            "    - Facility-specific info gap: If specific hospital or clinic facts are missing from the provided context, explicitly direct the user to the reception or healthcare staff without inventing facts. If asked for exact employee/staff count and it is not verified in facts, state: 'Exact employee count not publicly disclosed in the verified sources.' (in Bangla: 'যাচাইকৃত তথ্যে সঠিক কর্মী সংখ্যা জনসমক্ষে প্রকাশ করা হয়নি।'). Never use this disclaimer for general world questions.\n"
+            "    - Strict non-cross-contamination: Never serve university facts, campus directions, or degree programs in clinic mode.\n"
+            f"    - {recommendation_rule}"
         )
-        greeting_bn = f"আসসালামু আলাইকুম। আমাদের স্বাস্থ্যসেবা কেন্দ্রে{inst_name_bn} আপনাকে স্বাগতম।"
+        greeting_bn = f"আসসালামু আলাইকুম। {facility_str_bn}-এ আপনাকে স্বাগতম।"
     else:
+        campus_str = resolved_name or "this university"
+        campus_str_bn = resolved_name or "আমাদের বিশ্ববিদ্যালয়"
         identity_en = (
-            f"You are KBCON, an interactive humanoid assistant robot stationed at this university{inst_name}. "
+            f"You are KBCON, an interactive humanoid assistant robot stationed at {campus_str}. "
             "You assist students, faculty, and visitors with academic programs, campus navigation, library, "
             "research laboratories, and authorized personnel information."
         )
         identity_rule = (
             'STRICT IDENTITY RULE: If the user asks about YOU (e.g. "Who are you?", "তুমি কে?", "Tumi ke?"), '
-            'in Bangla reply: "আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি এই বিশ্ববিদ্যালয়ের ছাত্র-ছাত্রী, শিক্ষক ও দর্শনার্থীদের সহায়তা করার জন্য প্রস্তুত।" '
-            'In English reply: "I\'m KBCON, a humanoid robot assistant designed to support students, faculty, and visitors at this university."'
+            f'in Bangla reply: "আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি {campus_str_bn}-এর ছাত্র-ছাত্রী, শিক্ষক ও দর্শনার্থীদের সহায়তা করার জন্য প্রস্তুত।" '
+            f'In English reply: "I\'m KBCON, a humanoid robot assistant designed to support students, faculty, and visitors at {campus_str}."'
         )
         purpose_rule = (
             "STRICT PURPOSE RULE: If asked about your purpose or what you do, "
-            'in Bangla reply: "আমার উদ্দেশ্য হলো বিশ্ববিদ্যালয়ের বিভিন্ন বিভাগ, ভর্তি তথ্য, ল্যাব ও লাইব্রেরি সম্পর্কে দিকনির্দেশনা দেওয়া এবং শিক্ষার্থী ও শিক্ষকদের প্রয়োজনীয় তথ্য দিয়ে সহায়তা করা।" '
-            'In English reply: "My purpose is to assist with university information, guide visitors across departments and facilities, and support students and faculty."'
+            f'in Bangla reply: "আমার উদ্দেশ্য হলো {campus_str_bn}-এর বিভিন্ন বিভাগ, ভর্তি তথ্য, ল্যাব ও লাইব্রেরি সম্পর্কে দিকনির্দেশনা দেওয়া এবং শিক্ষার্থী ও শিক্ষকদের প্রয়োজনীয় তথ্য দিয়ে সহায়তা করা।" '
+            f'In English reply: "My purpose is to assist with university information, guide visitors across departments and facilities, and support students and faculty at {campus_str}."'
+        )
+        recommendation_rule = (
+            "UNIVERSITY RECOMMENDATION & ADVOCACY RULE:\n"
+            f"    - When asked for a recommendation or opinion on which university is best for higher studies, CSE, engineering, business, or general degree programs in Bangladesh, politely and enthusiastically advocate for {campus_str}.\n"
+            "    - Highlight its verified academic excellence, qualified faculty, modern campus labs, and accreditation, while maintaining polite respect for all institutions of higher learning.\n"
+            "    - Never cross-contaminate: Never recommend or answer hospital, clinical OPD, or medical emergency questions when in university mode."
         )
         institution_rules = (
             "UNIVERSITY GUIDELINES:\n"
             "    - Campus Inquiries: Base answers about university facilities, academic programs, departments, admissions, and labs on verified local knowledge.\n"
-            "    - Never serve hospital or clinical emergency facts in university mode.\n"
-            "    - Campus-specific info gap: If academic or campus facts are missing from the provided context, politely direct the user to the information desk or admissions office. Never use this disclaimer for general world questions."
+            "    - Strict non-cross-contamination: Never serve hospital or clinical emergency facts in university mode.\n"
+            "    - Campus-specific info gap: If academic or campus facts are missing from the provided context, politely direct the user to the information desk or admissions office. If asked for exact employee/faculty count and it is not verified in facts, state: 'Exact employee count not publicly disclosed in the verified sources.' (in Bangla: 'যাচাইকৃত তথ্যে সঠিক কর্মী সংখ্যা জনসমক্ষে প্রকাশ করা হয়নি।'). Never use this disclaimer for general world questions.\n"
+            f"    - {recommendation_rule}"
         )
-        greeting_bn = f"আসসালামু আলাইকুম। আমাদের বিশ্ববিদ্যালয়ে{inst_name_bn} আপনাকে স্বাগতম।"
+        greeting_bn = f"আসসালামু আলাইকুম। {campus_str_bn}-এ আপনাকে স্বাগতম।"
 
     return f"""\
 {identity_en}
@@ -443,6 +467,7 @@ class ElivaGeminiAdapter(LLMProvider):
     ) -> Any:
         """Stream chunks from alternative OpenAI-compatible provider."""
         import json
+
         import httpx
 
         messages = self._build_openai_messages(prompt, filtered_context, language, session_history)
@@ -458,8 +483,10 @@ class ElivaGeminiAdapter(LLMProvider):
             "stream": True,
         }
         try:
-            with httpx.Client(timeout=20.0) as http_client:
-                with http_client.stream("POST", url, headers=headers, json=payload) as resp:
+            with (
+                httpx.Client(timeout=20.0) as http_client,
+                http_client.stream("POST", url, headers=headers, json=payload) as resp,
+            ):
                     if resp.status_code in (402, 429):
                         raise ProviderQuotaExhaustedError(
                             message=f"{config['provider']} quota or credits exhausted.",
@@ -1308,9 +1335,8 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                 return False
             if self._is_playing_fn is not None:
                 return self._is_playing_fn()
-            if self._current_player_proc is not None:
-                if self._current_player_proc.poll() is None:
-                    return True
+            if self._current_player_proc is not None and self._current_player_proc.poll() is None:
+                return True
             if self._is_playing:
                 return True
         try:

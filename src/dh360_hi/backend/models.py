@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -408,3 +408,69 @@ class PersonEngagementStats:
         if self.average_duration_seconds < 0.0:
             msg = "average_duration_seconds cannot be negative"
             raise ValidationError(msg)
+
+
+@dataclass(frozen=True)
+class KnowledgeModeRecord:
+    """Representation of an institution knowledge mode."""
+
+    mode_id: str
+    name: str
+    short_name: str
+    category: str
+    description: str = ""
+    location: str = ""
+    status: str = "active"
+    is_builtin: bool = False
+    logo_url: str | None = None
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary representation."""
+        return {
+            "mode_id": self.mode_id,
+            "name": self.name,
+            "short_name": self.short_name,
+            "category": self.category,
+            "description": self.description,
+            "location": self.location,
+            "status": self.status,
+            "is_builtin": self.is_builtin,
+            "logo_url": self.logo_url,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(frozen=True)
+class KnowledgeItemRecord:
+    """Representation of a persistent Q&A knowledge item within a mode."""
+
+    item_id: str
+    mode_id: str
+    question_en: str = ""
+    answer_en: str = ""
+    question_bn: str = ""
+    answer_bn: str = ""
+    category: str = "general"
+    tenant_id: str | None = None
+    robot_id: str | None = None
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary representation."""
+        return {
+            "item_id": self.item_id,
+            "mode_id": self.mode_id,
+            "question_en": self.question_en,
+            "answer_en": self.answer_en,
+            "question_bn": self.question_bn,
+            "answer_bn": self.answer_bn,
+            "category": self.category,
+            "tenant_id": self.tenant_id,
+            "robot_id": self.robot_id,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
