@@ -21,6 +21,9 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useRole } from "@/features/auth/use-role";
+import { auth } from "@/lib/firebase";
+import { Link } from "@/i18n/navigation";
+import { useRobots } from "@/features/robots/use-robots";
 import {
   useKnowledgeModes,
   useModeItems,
@@ -32,7 +35,9 @@ type TabFilter = "all" | "university" | "hospital" | "custom";
 
 export function KnowledgeBasePageContent() {
   const { role } = useRole();
+  const { robots } = useRobots(role);
 
+  const [targetRobotId, setTargetRobotId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<TabFilter>("all");
   const [search, setSearch] = useState("");
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -93,13 +98,54 @@ export function KnowledgeBasePageContent() {
     return modes.find((m) => m.mode_id === activeModeId) || null;
   }, [modes, activeModeId]);
 
+  // Select target robot or first assigned robot by default
+  const selectedRobot = useMemo(() => {
+    if (targetRobotId) {
+      return robots.find((r) => r.id === targetRobotId) || null;
+    }
+    return robots.length > 0 ? robots[0] : null;
+  }, [robots, targetRobotId]);
+
   // Activate handler
   const handleActivate = async (mode: KnowledgeMode) => {
     setActivatingId(mode.mode_id);
     setActionError(null);
     try {
+      if (selectedRobot) {
+        // Enforce strict category compatibility
+        if (selectedRobot.category === "institution" && mode.category === "hospital") {
+          throw new Error(
+            `Incompatible mode: Robot "${selectedRobot.name}" is an Institution robot and can only be assigned University knowledge modes.`
+          );
+        }
+        if (selectedRobot.category === "healthcare" && mode.category === "university") {
+          throw new Error(
+            `Incompatible mode: Robot "${selectedRobot.name}" is a Healthcare robot and can only be assigned Healthcare knowledge modes.`
+          );
+        }
+
+        const token = await auth.currentUser?.getIdToken();
+        const res = await fetch("/api/admin/robots", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            robotId: selectedRobot.id,
+            knowledgeModeId: mode.mode_id,
+          }),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.message || data.error || "Failed to assign knowledge mode to robot.");
+        }
+      }
+
       await activateMode(mode.mode_id);
-      setActionSuccess(`Successfully activated "${mode.name}" (${mode.short_name}) as active robot mode.`);
+      const targetLabel = selectedRobot ? ` for robot "${selectedRobot.name}" (${selectedRobot.id})` : "";
+      setActionSuccess(`Successfully activated "${mode.name}" (${mode.short_name})${targetLabel}.`);
       setTimeout(() => setActionSuccess(null), 5000);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to activate knowledge mode");
@@ -186,6 +232,31 @@ export function KnowledgeBasePageContent() {
     }
   };
 
+  if (role === "superAdmin") {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 px-4">
+        <div className="max-w-md w-full rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center space-y-4 shadow-sm">
+          <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+            <AlertCircle className="size-6" />
+          </div>
+          <h2 className="text-lg font-bold text-rose-900">Access Restricted</h2>
+          <p className="text-sm text-rose-700 leading-relaxed">
+            Superadmin accounts do not have access to the Knowledge Base.
+            Knowledge Base management and institution mode assignments are managed exclusively by Admins and their assigned robots.
+          </p>
+          <div className="pt-2">
+            <Link
+              href="/dashboard"
+              className="inline-flex h-9 items-center justify-center rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 transition-colors"
+            >
+              Return to Dashboard
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Top Page Header */}
@@ -218,7 +289,7 @@ export function KnowledgeBasePageContent() {
             Refresh
           </button>
 
-          {(role === "admin" || role === "superAdmin") && (
+          {role === "admin" && (
             <button
               type="button"
               onClick={handleOpenCreateMode}
@@ -230,6 +301,51 @@ export function KnowledgeBasePageContent() {
           )}
         </div>
       </div>
+
+      {/* Target Assigned Robot Selector for Admin */}
+      {robots.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-white/90 p-4 shadow-sm backdrop-blur-md">
+          <div className="flex items-center gap-3">
+            <div className="flex size-10 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
+              <Radio className="size-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-sky-800">
+                  Target Assigned Robot
+                </span>
+                {selectedRobot && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase border ${
+                      selectedRobot.category === "institution"
+                        ? "bg-blue-50 text-blue-700 border-blue-200"
+                        : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    }`}
+                  >
+                    {selectedRobot.category}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500">
+                Activating an institution mode will assign it directly to your selected robot.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedRobot?.id ?? ""}
+              onChange={(e) => setTargetRobotId(e.target.value)}
+              className="h-9 rounded-xl border border-sky-200 bg-white px-3 text-xs font-semibold text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
+            >
+              {robots.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} ({r.id}) — {r.category === "institution" ? "Institution" : "Healthcare"}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
 
       {/* Global Alerts / Toasts */}
       {actionSuccess && (
@@ -406,6 +522,11 @@ export function KnowledgeBasePageContent() {
           {filteredModes.map((mode) => {
             const isActive = mode.mode_id === activeModeId;
             const isActivating = activatingId === mode.mode_id;
+            const isAssignedToSelectedRobot = selectedRobot?.knowledgeModeId === mode.mode_id;
+            const isCompatible =
+              !selectedRobot ||
+              (selectedRobot.category === "institution" && mode.category === "university") ||
+              (selectedRobot.category === "healthcare" && mode.category === "hospital");
 
             return (
               <motion.div
@@ -504,7 +625,7 @@ export function KnowledgeBasePageContent() {
                     </button>
 
                     {/* Edit Custom Mode */}
-                    {!mode.is_builtin && (role === "admin" || role === "superAdmin") && (
+                    {!mode.is_builtin && role === "admin" && (
                       <button
                         type="button"
                         onClick={() => handleOpenEditMode(mode)}
@@ -516,7 +637,7 @@ export function KnowledgeBasePageContent() {
                     )}
 
                     {/* Delete Custom Mode */}
-                    {!mode.is_builtin && (role === "admin" || role === "superAdmin") && !isActive && (
+                    {!mode.is_builtin && role === "admin" && !isActive && (
                       <button
                         type="button"
                         onClick={() => setDeletingMode(mode)}
@@ -528,9 +649,21 @@ export function KnowledgeBasePageContent() {
                     )}
                   </div>
 
-                  {/* Activate Mode Button */}
+                  {/* Activate / Assign Mode Button */}
                   <div>
-                    {isActive ? (
+                    {isAssignedToSelectedRobot ? (
+                      <span className="flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200">
+                        <CheckCircle2 className="size-3.5 text-emerald-600" />
+                        Assigned
+                      </span>
+                    ) : !isCompatible ? (
+                      <span
+                        className="inline-flex items-center text-[11px] font-semibold text-slate-400 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200"
+                        title={`Incompatible with ${selectedRobot?.category} robot`}
+                      >
+                        Incompatible
+                      </span>
+                    ) : isActive ? (
                       <span className="flex items-center gap-1 text-xs font-bold text-emerald-700">
                         <CheckCircle2 className="size-4 text-emerald-600" />
                         Active
@@ -550,7 +683,7 @@ export function KnowledgeBasePageContent() {
                         ) : (
                           <>
                             <Radio className="size-3.5" />
-                            Activate Mode
+                            {selectedRobot ? "Assign to Robot" : "Activate Mode"}
                           </>
                         )}
                       </button>

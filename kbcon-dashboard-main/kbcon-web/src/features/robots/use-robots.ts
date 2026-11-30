@@ -13,10 +13,13 @@ import { useAuth } from "@/features/auth/use-auth";
 import type { Role } from "@/features/auth/use-role";
 import type { RobotStatus } from "@/lib/robot-status";
 
+export type RobotCategory = "institution" | "healthcare";
+
 export type RobotRow = {
   id: string;
   name: string;
   type: string;
+  category: RobotCategory;
   language?: "en" | "bn";
   mode: "education" | "healthcare";
   status: RobotStatus;
@@ -26,6 +29,7 @@ export type RobotRow = {
   config: Record<string, unknown>;
   firmwareVersion: string | null;
   knowledgeBaseId: string | null;
+  knowledgeModeId: string | null;
   deviceId?: string | null;
   deviceStatus?: "paired" | "unpaired" | null;
 };
@@ -52,12 +56,32 @@ export function useRobots(role: Role) {
         setRobots(
           snap.docs.map((d) => {
             const x = d.data();
+            const rawKMode =
+              typeof x.knowledgeModeId === "string"
+                ? x.knowledgeModeId.trim()
+                : typeof x.knowledge_mode_id === "string"
+                  ? x.knowledge_mode_id.trim()
+                  : null;
+
+            // Determine authoritative robot category
+            let resolvedCategory: RobotCategory = "institution";
+            if (x.category === "healthcare" || x.category === "institution") {
+              resolvedCategory = x.category;
+            } else if (rawKMode?.startsWith("hosp-")) {
+              resolvedCategory = "healthcare";
+            } else if (rawKMode?.startsWith("univ-")) {
+              resolvedCategory = "institution";
+            } else if (x.mode === "healthcare") {
+              resolvedCategory = "healthcare";
+            }
+
             return {
               id: d.id,
               name: x.name ?? "",
-              type: x.type ?? "",
+              type: x.type ?? "Humanoid",
+              category: resolvedCategory,
               language: x.language === "en" ? "en" : "bn",
-              mode: x.mode === "healthcare" ? "healthcare" : "education",
+              mode: resolvedCategory === "healthcare" ? "healthcare" : "education",
               status: x.status ?? "offline",
               lastSeen: typeof x.lastSeen === "string" ? x.lastSeen : null,
               assignedAdminId: x.assignedAdminId ?? null,
@@ -71,6 +95,7 @@ export function useRobots(role: Role) {
                 typeof x.knowledgeBaseId === "string"
                   ? x.knowledgeBaseId
                   : null,
+              knowledgeModeId: rawKMode,
               deviceId: typeof x.deviceId === "string" ? x.deviceId : null,
               deviceStatus:
                 typeof x.deviceStatus === "string"

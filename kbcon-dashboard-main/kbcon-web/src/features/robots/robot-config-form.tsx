@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { auth } from "@/lib/firebase";
 import { useRole } from "@/features/auth/use-role";
-import type { RobotRow } from "./use-robots";
+import { useAdmins } from "@/features/admins/use-admins";
+import type { RobotRow, RobotCategory } from "./use-robots";
 
 export function RobotConfigForm({
   robot,
@@ -20,13 +21,17 @@ export function RobotConfigForm({
   const t = useTranslations("Robots");
   const { role } = useRole();
   const isSuper = role === "superAdmin";
+  const { admins } = useAdmins(isSuper);
   const c = robot.config;
 
-  // Authoritative robot mode / type ("healthcare" | "education")
-  const [mode, setMode] = useState<"healthcare" | "education">(
-    robot.mode === "healthcare" || robot.type?.toLowerCase() === "health"
-      ? "healthcare"
-      : "education"
+  // Authoritative robot category ("institution" | "healthcare")
+  const [category, setCategory] = useState<RobotCategory>(
+    robot.category || (robot.mode === "healthcare" ? "healthcare" : "institution")
+  );
+
+  // Authoritative admin assignment
+  const [assignedAdminId, setAssignedAdminId] = useState<string>(
+    robot.assignedAdminId ?? ""
   );
 
   // Authoritative robot default language ("bn" | "en")
@@ -64,25 +69,29 @@ export function RobotConfigForm({
     setMsg(null);
     try {
       const token = await auth.currentUser?.getIdToken();
+      const payload: Record<string, unknown> = {
+        robotId: robot.id,
+        language: lang,
+        config: {
+          defaultLanguage: lang,
+          telemetryIntervalSec: n,
+          fallbackBn: fbBn.trim(),
+          fallbackEn: fbEn.trim(),
+        },
+      };
+
+      if (isSuper) {
+        payload.category = category;
+        payload.adminId = assignedAdminId.trim() ? assignedAdminId.trim() : null;
+      }
+
       const res = await fetch("/api/admin/robots", {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          robotId: robot.id,
-          // Synchronize mode and type
-          mode,
-          type: mode === "healthcare" ? "Health" : "Education",
-          language: lang,
-          config: {
-            defaultLanguage: lang,
-            telemetryIntervalSec: n,
-            fallbackBn: fbBn.trim(),
-            fallbackEn: fbEn.trim(),
-          },
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -122,32 +131,59 @@ export function RobotConfigForm({
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        {/* Dynamic Robot Type Selector */}
+        {/* Authoritative Robot Category */}
         <div className="space-y-1.5">
           <div className="flex justify-between items-center">
-            <Label htmlFor="cfg-type" className="text-sky-950 font-semibold text-xs">
-              {t("robotType")}
+            <Label htmlFor="cfg-category" className="text-sky-950 font-semibold text-xs">
+              Category
             </Label>
             {!isSuper && (
               <span className="text-[10px] text-amber-700">Read-only</span>
             )}
           </div>
           <select
-            id="cfg-type"
-            value={mode}
+            id="cfg-category"
+            value={category}
             disabled={!isSuper}
-            onChange={(e) => setMode(e.target.value as "healthcare" | "education")}
+            onChange={(e) => setCategory(e.target.value as RobotCategory)}
             className="h-10 w-full rounded-xl border border-sky-200 bg-white px-3 text-sm font-medium text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 disabled:bg-slate-50 transition-all cursor-pointer"
           >
-            <option value="healthcare">{t("typeHealth")}</option>
-            <option value="education">{t("typeEducation")}</option>
+            <option value="institution">Institution (University)</option>
+            <option value="healthcare">Healthcare (Hospital)</option>
           </select>
           <p className="text-[11px] text-sky-700/80">
-            {mode === "healthcare"
-              ? "Health mode activates medical triage context and healthcare assistant suggestions."
-              : "Education mode activates classroom context, quiz modules, and educational assistant suggestions."}
+            {category === "healthcare"
+              ? "Healthcare category allows hospital knowledge modes and medical interactions."
+              : "Institution category allows university knowledge modes and educational interactions."}
           </p>
         </div>
+
+        {/* Assigned Admin Owner (Superadmin only) */}
+        {isSuper && (
+          <div className="space-y-1.5">
+            <Label htmlFor="cfg-admin" className="text-sky-950 font-semibold text-xs">
+              Assigned Admin Owner
+            </Label>
+            <select
+              id="cfg-admin"
+              value={assignedAdminId}
+              onChange={(e) => setAssignedAdminId(e.target.value)}
+              className="h-10 w-full rounded-xl border border-sky-200 bg-white px-3 text-sm font-medium text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-all cursor-pointer"
+            >
+              <option value="">Unassigned</option>
+              {admins
+                .filter((a) => a.active || a.uid === assignedAdminId)
+                .map((a) => (
+                  <option key={a.uid} value={a.uid}>
+                    {a.name} ({a.email})
+                  </option>
+                ))}
+            </select>
+            <p className="text-[11px] text-sky-700/80">
+              Only the assigned Admin owner can manage Knowledge Base modes for this robot.
+            </p>
+          </div>
+        )}
 
         {/* Dynamic Robot Language Selector */}
         <div className="space-y-1.5">
@@ -155,16 +191,12 @@ export function RobotConfigForm({
             <Label htmlFor="cfg-lang" className="text-sky-950 font-semibold text-xs">
               {t("robotLanguage")}
             </Label>
-            {!isSuper && (
-              <span className="text-[10px] text-amber-700">Read-only</span>
-            )}
           </div>
           <select
             id="cfg-lang"
             value={lang}
-            disabled={!isSuper}
             onChange={(e) => setLang(e.target.value as "bn" | "en")}
-            className="h-10 w-full rounded-xl border border-sky-200 bg-white px-3 text-sm font-medium text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 disabled:bg-slate-50 transition-all cursor-pointer"
+            className="h-10 w-full rounded-xl border border-sky-200 bg-white px-3 text-sm font-medium text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-all cursor-pointer"
           >
             <option value="bn">{t("langBnFull")}</option>
             <option value="en">{t("langEnFull")}</option>

@@ -33,6 +33,7 @@ class KioskStateResponse(BaseModel):
     name: str = Field(..., description="Configured robot display name")
     language: str = Field(..., description="Configured authoritative response language (bn or en)")
     mode: str = Field(..., description="Operational domain mode (education or healthcare)")
+    category: str = Field("institution", description="Robot operational category (institution or healthcare)")
     tenant_id: str | None = Field(None, description="Owning tenant/company identifier")
     state: str = Field(
         ...,
@@ -91,6 +92,7 @@ def _get_current_kiosk_state(request: Request) -> dict[str, Any]:
         "name": active_robot.name,
         "language": active_robot.language,
         "mode": active_robot.mode,
+        "category": getattr(active_robot, "category", "institution"),
         "tenant_id": active_robot.tenant_id,
         "state": interaction_state,
         "is_authorized": is_authorized,
