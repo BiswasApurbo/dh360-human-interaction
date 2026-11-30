@@ -555,9 +555,9 @@ def test_scenario_10_insufficient_permissions_redacts_pii(test_setup):
     operator = OperatorPrincipal(scopes=frozenset([OperatorScope.ENROLLMENT_MANAGE]))
     assert not operator.has_scope(OperatorScope.PERSONS_READ)
 
-    # Apply redaction rule from API router
+    # Apply redaction rule from API router (updated: only redact when rejection_reason matches)
     if not operator.has_scope(OperatorScope.PERSONS_READ):
-        if resp.get("conflict_person_id") or resp.get("last_rejection_reason") in (
+        if resp.get("last_rejection_reason") in (
             "identity_conflict",
             "uncertain_identity",
         ):
@@ -568,9 +568,150 @@ def test_scenario_10_insufficient_permissions_redacts_pii(test_setup):
                 "Potential duplicate identity detected. This face appears to match an existing "
                 "registered person. Enrollment has been paused pending identity verification."
             )
+        else:
+            resp["conflict_person_id"] = None
+            resp["conflict_display_name"] = None
+            resp["conflict_similarity"] = None
 
     assert resp["conflict_person_id"] is None
     assert resp["conflict_display_name"] is None
     assert resp["conflict_similarity"] is None
     assert "Alice" not in resp["last_rejection_details"]
     assert "Potential duplicate identity detected" in resp["last_rejection_details"]
+
+
+def test_scenario_11_uncertain_identity_resumption_prevents_repeated_pauses(test_setup):
+    """Scenario 11: Borderline similarity (0.55 <= sim < 0.65) pauses on first detection,
+
+    resuming acknowledges conflict and allows subsequent borderline frames to complete.
+    """
+    _, _, svc, alice, bob, alice_vec, gallery = test_setup
+
+    # Construct vector with 0.58 similarity to Alice (in uncertain range [0.55, 0.65))
+    rng = np.random.default_rng(999)
+    noise = rng.standard_normal(128).astype(np.float32)
+    noise -= np.dot(noise, alice_vec) * alice_vec
+    noise = normalize_l2(noise)
+    borderline_vec = normalize_l2(0.58 * alice_vec + np.sqrt(1 - 0.58**2) * noise)
+    sim = compute_cosine_similarity(borderline_vec, alice_vec)
+    assert 0.57 <= sim <= 0.59
+
+    detector = MockDetector()
+    qg = MockQualityGate()
+    aligner = MockAligner()
+    embedder = MockEmbedder(borderline_vec)
+
+    ctrl = FaceEnrollmentController(
+        detector=detector,
+        quality_gate=qg,
+        aligner=aligner,
+        embedder=embedder,
+        person_service=svc,
+        gallery=gallery,
+        config=EnrollmentConfig(minimum_samples=1, target_samples=1, direction_targets={}),
+    )
+
+    ctrl.start_session(bob.person_id)
+    frame1 = Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=1, timestamp=1.0)
+    prog1 = ctrl.process_frame(frame1)
+
+    # 1. First frame pauses due to uncertain identity
+    assert prog1.last_rejection_reason == SampleRejectionReason.UNCERTAIN_IDENTITY
+    assert prog1.conflict_person_id == alice.person_id
+    assert prog1.samples_collected == 0
+
+    # 2. Operator reviews and clicks Resume
+    resumed_prog = ctrl.resume_session()
+    assert resumed_prog.last_rejection_reason is None
+    assert resumed_prog.conflict_person_id is None
+
+    # 3. Subsequent frame with 0.58 similarity is NOT paused again
+    frame2 = Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=2, timestamp=2.0)
+    prog2 = ctrl.process_frame(frame2)
+    assert prog2.last_rejection_reason is None
+    assert prog2.samples_collected == 1
+
+    # 4. Commit succeeds for operator-acknowledged conflict
+    commit_res = ctrl.commit_session()
+    assert commit_res.is_success is True
+    assert commit_res.samples_enrolled == 1
+
+
+def test_scenario_12_resume_never_bypasses_confirmed_conflict(test_setup):
+    """Scenario 12: Operator resume must NEVER bypass a genuine confirmed conflict (sim >= 0.65)."""
+    _, _, svc, alice, bob, alice_vec, gallery = test_setup
+
+    # Vector with confirmed conflict to Alice (sim = 0.85 >= 0.65)
+    rng = np.random.default_rng(1234)
+    noise = rng.standard_normal(128).astype(np.float32)
+    noise -= np.dot(noise, alice_vec) * alice_vec
+    noise = normalize_l2(noise)
+    conflict_vec = normalize_l2(0.85 * alice_vec + np.sqrt(1 - 0.85**2) * noise)
+    sim = compute_cosine_similarity(conflict_vec, alice_vec)
+    assert 0.84 <= sim <= 0.86
+
+    detector = MockDetector()
+    qg = MockQualityGate()
+    aligner = MockAligner()
+    embedder = MockEmbedder(conflict_vec)
+
+    ctrl = FaceEnrollmentController(
+        detector=detector,
+        quality_gate=qg,
+        aligner=aligner,
+        embedder=embedder,
+        person_service=svc,
+        gallery=gallery,
+        config=EnrollmentConfig(minimum_samples=1, target_samples=1, direction_targets={}),
+    )
+
+    ctrl.start_session(bob.person_id)
+
+    # Resume prior session state
+    ctrl.resume_session()
+
+    # Confirmed conflict (>= 0.65) MUST still be rejected!
+    frame = Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=1, timestamp=1.0)
+    prog = ctrl.process_frame(frame)
+    assert prog.last_rejection_reason == SampleRejectionReason.IDENTITY_CONFLICT
+    assert prog.conflict_person_id == alice.person_id
+    assert prog.samples_collected == 0
+
+
+def test_scenario_13_conflict_fields_cleared_on_non_conflicting_frames(test_setup):
+    """Scenario 13: Stale conflict fields do NOT persist into subsequent non-conflicting frames."""
+    _, _, svc, alice, bob, alice_vec, gallery = test_setup
+
+    distinct_vec = _make_vector(777)
+
+    detector = MockDetector()
+    qg = MockQualityGate()
+    aligner = MockAligner()
+    embedder = MockEmbedder(alice_vec)
+
+    ctrl = FaceEnrollmentController(
+        detector=detector,
+        quality_gate=qg,
+        aligner=aligner,
+        embedder=embedder,
+        person_service=svc,
+        gallery=gallery,
+        config=EnrollmentConfig(minimum_samples=1, target_samples=2, direction_targets={}),
+    )
+
+    ctrl.start_session(bob.person_id)
+
+    # Frame 1: Conflict with Alice
+    prog1 = ctrl.process_frame(Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=1, timestamp=1.0))
+    assert prog1.last_rejection_reason == SampleRejectionReason.IDENTITY_CONFLICT
+    assert prog1.conflict_person_id == alice.person_id
+
+    # Frame 2: Switch to distinct face (no conflict)
+    embedder.set_vector(distinct_vec)
+    prog2 = ctrl.process_frame(Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=2, timestamp=2.0))
+    assert prog2.last_rejection_reason is None
+    assert prog2.conflict_person_id is None
+    assert prog2.conflict_display_name is None
+    assert prog2.conflict_similarity is None
+    assert prog2.samples_collected == 1
+

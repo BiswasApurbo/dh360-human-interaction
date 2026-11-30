@@ -391,16 +391,31 @@ function EnrollmentDialogContent({
   }, [user, authLoading, sessionActive, startSession]);
 
   // Handle Pause / Resume toggle
-  const togglePause = useCallback(() => {
+  const togglePause = useCallback(async () => {
     setIsPaused((prev) => {
-      const next = !prev;
-      if (!next) {
-        // Resuming: schedule step immediately
-        scheduleNextStep(100);
+      if (prev) {
+        // Transitioning from paused → active:
+        // Clear stale error/feedback so the duplicate-pause banner disappears immediately
+        setError(null);
+        setLastFeedback(null);
       }
-      return next;
+      return !prev;
     });
-  }, [scheduleNextStep]);
+
+    // If currently paused, call the backend resume endpoint to clear conflict latches
+    if (isPausedRef.current) {
+      try {
+        const headers = await getHeaders();
+        await fetch(
+          `/api/dh360/persons/${person.person_id}/enrollment/sessions/resume`,
+          { method: "POST", headers }
+        ).catch(() => {});
+      } catch {
+        // Fire-and-forget: local scheduling proceeds even if the network call fails
+      }
+      scheduleNextStep(100);
+    }
+  }, [getHeaders, person.person_id, scheduleNextStep]);
 
   // Restart session from 0
   const restartSession = useCallback(async () => {
