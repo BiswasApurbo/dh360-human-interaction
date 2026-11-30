@@ -352,7 +352,7 @@ def step_enrollment_session(
 
     # Redact sensitive conflict identity details if operator lacks PERSONS_READ scope
     if not _operator.has_scope(OperatorScope.PERSONS_READ):
-        if resp.get("conflict_person_id") or resp.get("last_rejection_reason") in (
+        if resp.get("last_rejection_reason") in (
             "identity_conflict",
             "uncertain_identity",
         ):
@@ -363,6 +363,29 @@ def step_enrollment_session(
                 "Potential duplicate identity detected. This face appears to match an existing "
                 "registered person. Enrollment has been paused pending identity verification."
             )
+        else:
+            resp["conflict_person_id"] = None
+            resp["conflict_display_name"] = None
+            resp["conflict_similarity"] = None
+    return resp
+
+
+@router.post("/{person_id}/enrollment/sessions/resume")
+def resume_enrollment_session(
+    person_id: str,
+    request: Request,
+    _operator: OperatorPrincipal = _enrollment_manage,
+) -> dict[str, Any]:
+    """Resume an in-progress enrollment session after operator review."""
+    service = _get_service(request)
+    tenant_id = request.headers.get("X-Tenant-ID")
+    _require_active_session(service, person_id, tenant_id=tenant_id)
+    progress = service.resume_enrollment()
+    resp = progress.to_dict()
+    if not _operator.has_scope(OperatorScope.PERSONS_READ):
+        resp["conflict_person_id"] = None
+        resp["conflict_display_name"] = None
+        resp["conflict_similarity"] = None
     return resp
 
 

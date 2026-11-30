@@ -235,6 +235,7 @@ class _ActiveSessionData:
     conflict_person_id: str | None = None
     conflict_display_name: str | None = None
     conflict_similarity: float | None = None
+    acknowledged_uncertain_conflicts: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -302,6 +303,10 @@ class BaseFaceEnrollment(ABC):
         """Process a camera frame against the active enrollment session."""
 
     @abstractmethod
+    def resume_session(self) -> EnrollmentProgress:
+        """Resume an active enrollment session after operator review."""
+
+    @abstractmethod
     def cancel_session(self) -> EnrollmentProgress:
         """Cancel the currently active enrollment session without persisting."""
 
@@ -362,6 +367,7 @@ class FaceEnrollmentController(BaseFaceEnrollment):
         candidate_vector: np.ndarray,
         target_person_id: str,
         gallery: InMemoryGallery,
+        acknowledged_conflicts: set[str] | None = None,
     ) -> tuple[SampleRejectionReason | None, str | None, str | None, float]:
         """Evaluate candidate embedding against registered identities in gallery.
 
@@ -385,6 +391,7 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                 top_other_entry = entry
 
         if top_other_entry is not None:
+            # 1. Confirmed hard conflict: always blocked, cannot be bypassed even if acknowledged
             if top_other_sim >= self._config.identity_conflict_threshold:
                 return (
                     SampleRejectionReason.IDENTITY_CONFLICT,
@@ -392,7 +399,19 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                     top_other_entry.display_name,
                     top_other_sim,
                 )
+            # 2. Borderline / uncertain conflict:
             if top_other_sim >= self._config.identity_uncertain_threshold:
+                if (
+                    acknowledged_conflicts is not None
+                    and top_other_entry.person_id in acknowledged_conflicts
+                ):
+                    logger.debug(
+                        "Ignoring uncertain similarity %.4f for operator-acknowledged person '%s' (%s)",
+                        top_other_sim,
+                        top_other_entry.display_name,
+                        top_other_entry.person_id,
+                    )
+                    return (None, None, None, top_other_sim)
                 return (
                     SampleRejectionReason.UNCERTAIN_IDENTITY,
                     top_other_entry.person_id,
@@ -839,7 +858,10 @@ class FaceEnrollmentController(BaseFaceEnrollment):
         try:
             gallery = self._get_active_gallery()
             conflict_reason, conf_pid, conf_name, conf_sim = self._evaluate_identity_match(
-                candidate_vector, s.person_id, gallery
+                candidate_vector,
+                s.person_id,
+                gallery,
+                acknowledged_conflicts=s.acknowledged_uncertain_conflicts,
             )
         except Exception as exc:
             s.last_rejection_reason = SampleRejectionReason.GALLERY_UNAVAILABLE
@@ -883,6 +905,11 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                 self._config.identity_conflict_threshold,
             )
             return self._build_progress(s)
+
+        # Clear conflict state on non-conflicting candidate frames so transient flags do not linger
+        s.conflict_person_id = None
+        s.conflict_display_name = None
+        s.conflict_similarity = None
 
         # 8b. Sample Diversity & Intra-Person Duplicate Protection
         # Check against existing stored embeddings in ADD_SAMPLES mode
@@ -928,6 +955,9 @@ class FaceEnrollmentController(BaseFaceEnrollment):
         s.last_sample_time = curr_time
         s.last_rejection_reason = None
         s.last_rejection_details = None
+        s.conflict_person_id = None
+        s.conflict_display_name = None
+        s.conflict_similarity = None
 
         if detected_direction == HeadDirection.FRONT and target_detection.landmarks is not None:
             sample_pitch = compute_face_pitch_ratio(target_detection.landmarks)
@@ -961,6 +991,40 @@ class FaceEnrollmentController(BaseFaceEnrollment):
         elif len(s.samples) >= self._config.target_samples:
             s.state = EnrollmentState.COMPLETED
 
+        return self._build_progress(s)
+
+    def resume_session(self) -> EnrollmentProgress:
+        """Resume an active enrollment session after operator review.
+
+        Acknowledges any pending uncertain identity conflict so subsequent frames
+        with borderline similarity (< 0.65) to that person do not repeatedly pause
+        the session. Confirmed conflicts (>= 0.65) remain strictly blocked.
+        """
+        if self._session is None:
+            msg = "No active enrollment session to resume"
+            raise ValidationError(msg)
+
+        s = self._session
+        if s.state != EnrollmentState.COLLECTING:
+            msg = f"Cannot resume enrollment session in state '{s.state.value}'"
+            raise ValidationError(msg)
+
+        if s.conflict_person_id:
+            s.acknowledged_uncertain_conflicts.add(s.conflict_person_id)
+
+        # Clear transient rejection & conflict latches
+        s.last_rejection_reason = None
+        s.last_rejection_details = None
+        s.conflict_person_id = None
+        s.conflict_display_name = None
+        s.conflict_similarity = None
+
+        logger.info(
+            "Resumed enrollment session %s for person '%s' (acknowledged uncertain conflicts: %s)",
+            s.session_id,
+            s.person_id,
+            list(s.acknowledged_uncertain_conflicts),
+        )
         return self._build_progress(s)
 
     def cancel_session(self) -> EnrollmentProgress:
@@ -1072,7 +1136,10 @@ class FaceEnrollmentController(BaseFaceEnrollment):
 
         for sample in s.samples:
             conflict_reason, conf_pid, conf_name, conf_sim = self._evaluate_identity_match(
-                sample.embedding, s.person_id, fresh_gallery
+                sample.embedding,
+                s.person_id,
+                fresh_gallery,
+                acknowledged_conflicts=s.acknowledged_uncertain_conflicts,
             )
             if conflict_reason == SampleRejectionReason.IDENTITY_CONFLICT:
                 s.state = EnrollmentState.FAILED

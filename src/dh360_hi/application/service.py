@@ -773,6 +773,22 @@ class HumanInteractionService:
         progress = self._enrollment_controller.process_frame(frame_obj)
         return EnrollmentProgressDTO.from_progress(progress)
 
+    def resume_enrollment(self) -> EnrollmentProgressDTO:
+        """Resume an in-progress face enrollment session after operator review.
+
+        Returns:
+            Updated EnrollmentProgressDTO.
+
+        Raises:
+            ServiceUnavailableError: If enrollment controller is not configured.
+        """
+        if self._enrollment_controller is None:
+            msg = "FaceEnrollmentController is not configured"
+            raise ServiceUnavailableError("enrollment", msg)
+        with self._lock:
+            progress = self._enrollment_controller.resume_session()
+            return EnrollmentProgressDTO.from_progress(progress)
+
     def cancel_enrollment(self, reason: str = "User cancelled") -> bool:
         """Cancel an in-progress face enrollment session without persisting samples.
 
