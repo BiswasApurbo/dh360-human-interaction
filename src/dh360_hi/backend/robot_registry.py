@@ -61,15 +61,18 @@ class RobotRecord:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RobotRecord:
         """Construct record from dictionary with safe field normalizations."""
-        config_dict = data.get("config") if isinstance(data.get("config"), dict) else {}
-        raw_lang = str(
-            data.get("language")
-            or config_dict.get("defaultLanguage")
-            or "bn"
-        ).strip().lower()
+        raw_config = data.get("config")
+        config_dict = raw_config if isinstance(raw_config, dict) else {}
+        raw_lang = (
+            str(data.get("language") or config_dict.get("defaultLanguage") or "bn").strip().lower()
+        )
         norm_lang = "en" if raw_lang in ("en", "english") else "bn"
 
-        raw_k_mode = data.get("knowledgeModeId") or data.get("knowledge_mode_id") or data.get("knowledge_mode")
+        raw_k_mode = (
+            data.get("knowledgeModeId")
+            or data.get("knowledge_mode_id")
+            or data.get("knowledge_mode")
+        )
         norm_k_mode = str(raw_k_mode).strip() if raw_k_mode and str(raw_k_mode).strip() else None
 
         raw_category = str(data.get("category") or "").strip().lower()
@@ -79,7 +82,12 @@ class RobotRecord:
             norm_category = "healthcare"
         elif norm_k_mode and norm_k_mode.startswith("univ-"):
             norm_category = "institution"
-        elif str(data.get("mode") or "").strip().lower() in ("healthcare", "clinic", "hospital", "medical"):
+        elif str(data.get("mode") or "").strip().lower() in (
+            "healthcare",
+            "clinic",
+            "hospital",
+            "medical",
+        ):
             norm_category = "healthcare"
         else:
             norm_category = "institution"
@@ -87,7 +95,13 @@ class RobotRecord:
         norm_mode = "healthcare" if norm_category == "healthcare" else "education"
         robot_id = str(data.get("id") or data.get("robot_id") or "Kb-001").strip()
         raw_name = str(data.get("name") or "").strip()
-        if not raw_name or raw_name in ("KB", "KBCON Humanoid", f"KBCON {robot_id}", "কেবিকন", "KBCON"):
+        if not raw_name or raw_name in (
+            "KB",
+            "KBCON Humanoid",
+            f"KBCON {robot_id}",
+            "কেবিকন",
+            "KBCON",
+        ):
             robot_name = "KBCON" if norm_lang == "en" else "কেবিকন"
         else:
             robot_name = raw_name
@@ -105,7 +119,9 @@ class RobotRecord:
                 or None
             ),
             status=str(data.get("status") or "online").strip().lower(),
-            type=str(data.get("type") or ("Health" if norm_mode == "healthcare" else "Education")).strip(),
+            type=str(
+                data.get("type") or ("Health" if norm_mode == "healthcare" else "Education")
+            ).strip(),
             last_synced=str(
                 data.get("last_synced") or data.get("updatedAt") or datetime.now(UTC).isoformat()
             ),
@@ -411,7 +427,9 @@ class RobotRegistry:
         try:
             doc_ref = db.collection("robots").document(target_id)
             self._firestore_watch = doc_ref.on_snapshot(_on_snapshot)
-            logger.info("Started real-time Firestore on_snapshot listener for robot '%s'", target_id)
+            logger.info(
+                "Started real-time Firestore on_snapshot listener for robot '%s'", target_id
+            )
         except Exception as exc:
             logger.warning("Could not start Firestore on_snapshot listener: %s", exc)
 

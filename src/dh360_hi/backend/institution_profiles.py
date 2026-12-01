@@ -587,9 +587,7 @@ BUILTIN_KNOWLEDGE_MODES: list[KnowledgeModeRecord] = [
     EWMCH_MODE,
 ]
 
-BUILTIN_MODE_MAP: dict[str, KnowledgeModeRecord] = {
-    m.mode_id: m for m in BUILTIN_KNOWLEDGE_MODES
-}
+BUILTIN_MODE_MAP: dict[str, KnowledgeModeRecord] = {m.mode_id: m for m in BUILTIN_KNOWLEDGE_MODES}
 
 _ALL_RAW_ITEMS: list[tuple[str | None, list[dict[str, str]]]] = [
     ("univ-ewu", EWU_ITEMS),

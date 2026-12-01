@@ -16,10 +16,8 @@ Covers all 10 required verification scenarios:
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from dh360_hi.backend.database import DatabaseManager
-from dh360_hi.backend.models import ConsentStatus, PersonStatus
 from dh360_hi.backend.person_service import PersonService
 from dh360_hi.backend.repository import SQLitePersonRepository
 from dh360_hi.vision.aligner import AlignmentResult, BaseFaceAligner
@@ -27,13 +25,10 @@ from dh360_hi.vision.detector import BaseFaceDetector, DetectionResult, FaceDete
 from dh360_hi.vision.embedder import (
     BaseFaceEmbedder,
     EmbeddingResult,
-    compute_cosine_similarity,
     normalize_l2,
 )
 from dh360_hi.vision.enrollment import (
     EnrollmentConfig,
-    EnrollmentMode,
-    EnrollmentState,
     FaceEnrollmentController,
     SampleRejectionReason,
 )
@@ -46,6 +41,7 @@ from dh360_hi.vision.quality_gate import (
     HeadDirection,
 )
 from dh360_hi.vision.recognition import FaceRecognizer, GalleryEntry, InMemoryGallery
+from dh360_hi.vision.tracker import TrackedFace
 
 
 def _make_unit_vector(seed: int, dim: int = 128) -> np.ndarray:
@@ -233,9 +229,15 @@ def test_scenario_1_new_person_no_matching_identity():
     h["controller"].start_session(p.person_id)
 
     # Frontal face for Dr. Nehal
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.92, landmarks=_front_landmarks(210.0, 210.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 120.0, 120.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(210.0, 210.0),
+            )
+        ]
+    )
 
     prog = h["controller"].process_frame(_dummy_frame(1))
     assert prog.last_rejection_reason is None
@@ -250,13 +252,15 @@ def test_scenario_2_face_genuinely_registered_as_tanvir():
     # Register Tanvir in DB and Gallery
     tanvir = h["service"].create_person("Tanvir", tenant_id="tenant-123")
     h["service"].add_person_embeddings(tanvir.person_id, [h["tanvir_vec"]])
-    h["gallery"].add_entry(GalleryEntry(
-        person_id=tanvir.person_id,
-        display_name="Tanvir",
-        embeddings=[h["tanvir_vec"]],
-        model_name="SFace",
-        model_version="2021dec",
-    ))
+    h["gallery"].add_entry(
+        GalleryEntry(
+            person_id=tanvir.person_id,
+            display_name="Tanvir",
+            embeddings=[h["tanvir_vec"]],
+            model_name="SFace",
+            model_version="2021dec",
+        )
+    )
 
     # Another person tries to register with Tanvir's face
     impostor = h["service"].create_person("Impostor", tenant_id="tenant-123")
@@ -264,9 +268,15 @@ def test_scenario_2_face_genuinely_registered_as_tanvir():
 
     # Embedder returns Tanvir's vector
     h["embedder"].set_vector(h["tanvir_vec"])
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.92, landmarks=_front_landmarks(210.0, 210.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 120.0, 120.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(210.0, 210.0),
+            )
+        ]
+    )
 
     prog = h["controller"].process_frame(_dummy_frame(1))
     assert prog.last_rejection_reason == SampleRejectionReason.IDENTITY_CONFLICT
@@ -283,13 +293,15 @@ def test_scenario_3_tanvir_absent_from_people_ui_but_present_in_db():
     # Tanvir created with tenant_id=None (legacy or unassigned)
     tanvir = h["service"].create_person("Tanvir", tenant_id=None)
     h["service"].add_person_embeddings(tanvir.person_id, [h["tanvir_vec"]])
-    h["gallery"].add_entry(GalleryEntry(
-        person_id=tanvir.person_id,
-        display_name="Tanvir",
-        embeddings=[h["tanvir_vec"]],
-        model_name="SFace",
-        model_version="2021dec",
-    ))
+    h["gallery"].add_entry(
+        GalleryEntry(
+            person_id=tanvir.person_id,
+            display_name="Tanvir",
+            embeddings=[h["tanvir_vec"]],
+            model_name="SFace",
+            model_version="2021dec",
+        )
+    )
 
     # Admin's People UI query strictly excludes Tanvir
     ui_people = h["service"].list_people(tenant_id="tenant-admin-a")
@@ -299,9 +311,15 @@ def test_scenario_3_tanvir_absent_from_people_ui_but_present_in_db():
     dr_nehal = h["service"].create_person("Dr. Nehal", tenant_id="tenant-admin-a")
     h["controller"].start_session(dr_nehal.person_id)
     h["embedder"].set_vector(h["tanvir_vec"])
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.92, landmarks=_front_landmarks(210.0, 210.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 120.0, 120.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(210.0, 210.0),
+            )
+        ]
+    )
 
     prog = h["controller"].process_frame(_dummy_frame(1))
     assert prog.last_rejection_reason == SampleRejectionReason.IDENTITY_CONFLICT
@@ -315,13 +333,15 @@ def test_scenario_4_tanvir_absent_from_sqlite_purged_gallery():
     h = _build_test_harness()
     tanvir = h["service"].create_person("Tanvir", tenant_id="tenant-123")
     h["service"].add_person_embeddings(tanvir.person_id, [h["tanvir_vec"]])
-    h["gallery"].add_entry(GalleryEntry(
-        person_id=tanvir.person_id,
-        display_name="Tanvir",
-        embeddings=[h["tanvir_vec"]],
-        model_name="SFace",
-        model_version="2021dec",
-    ))
+    h["gallery"].add_entry(
+        GalleryEntry(
+            person_id=tanvir.person_id,
+            display_name="Tanvir",
+            embeddings=[h["tanvir_vec"]],
+            model_name="SFace",
+            model_version="2021dec",
+        )
+    )
 
     # Delete Tanvir from database
     h["service"].delete_person(tanvir.person_id)
@@ -335,9 +355,15 @@ def test_scenario_4_tanvir_absent_from_sqlite_purged_gallery():
     dr_nehal = h["service"].create_person("Dr. Nehal", tenant_id="tenant-123")
     h["controller"].start_session(dr_nehal.person_id)
     h["embedder"].set_vector(h["tanvir_vec"])
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.92, landmarks=_front_landmarks(210.0, 210.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 120.0, 120.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(210.0, 210.0),
+            )
+        ]
+    )
 
     prog = h["controller"].process_frame(_dummy_frame(1))
     assert prog.last_rejection_reason != SampleRejectionReason.IDENTITY_CONFLICT
@@ -351,13 +377,15 @@ def test_scenario_5_renamed_identity_resolves_authoritative_display_name():
     p = h["service"].create_person("Old Name", tenant_id="tenant-123")
     h["service"].add_person_embeddings(p.person_id, [h["tanvir_vec"]])
     # Gallery was loaded with "Old Name"
-    h["gallery"].add_entry(GalleryEntry(
-        person_id=p.person_id,
-        display_name="Old Name",
-        embeddings=[h["tanvir_vec"]],
-        model_name="SFace",
-        model_version="2021dec",
-    ))
+    h["gallery"].add_entry(
+        GalleryEntry(
+            person_id=p.person_id,
+            display_name="Old Name",
+            embeddings=[h["tanvir_vec"]],
+            model_name="SFace",
+            model_version="2021dec",
+        )
+    )
 
     # Person was renamed to "Tanvir (Updated)" in database
     h["service"].update_person(p.person_id, display_name="Tanvir (Updated)")
@@ -366,9 +394,15 @@ def test_scenario_5_renamed_identity_resolves_authoritative_display_name():
     candidate = h["service"].create_person("Candidate", tenant_id="tenant-123")
     h["controller"].start_session(candidate.person_id)
     h["embedder"].set_vector(h["tanvir_vec"])
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.92, landmarks=_front_landmarks(210.0, 210.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 120.0, 120.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(210.0, 210.0),
+            )
+        ]
+    )
 
     prog = h["controller"].process_frame(_dummy_frame(1))
     assert prog.last_rejection_reason == SampleRejectionReason.IDENTITY_CONFLICT
@@ -393,9 +427,15 @@ def test_scenario_6_deleted_biometric_identity():
     candidate = h["service"].create_person("Bob", tenant_id="tenant-123")
     h["controller"].start_session(candidate.person_id)
     h["embedder"].set_vector(h["tanvir_vec"])
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.92, landmarks=_front_landmarks(210.0, 210.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 120.0, 120.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(210.0, 210.0),
+            )
+        ]
+    )
 
     prog = h["controller"].process_frame(_dummy_frame(1))
     assert prog.last_rejection_reason != SampleRejectionReason.IDENTITY_CONFLICT
@@ -409,10 +449,20 @@ def test_scenario_7_two_people_in_same_frame():
     h["controller"].start_session(p.person_id)
 
     # Frame contains intended person in foreground (large) and second person in background (smaller)
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 140.0, 140.0), confidence=0.92, landmarks=_front_landmarks(220.0, 220.0)),
-        FaceDetection(bbox=(400.0, 100.0, 50.0, 50.0), confidence=0.88, landmarks=_front_landmarks(425.0, 125.0)),
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 140.0, 140.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(220.0, 220.0),
+            ),
+            FaceDetection(
+                bbox=(400.0, 100.0, 50.0, 50.0),
+                confidence=0.88,
+                landmarks=_front_landmarks(425.0, 125.0),
+            ),
+        ]
+    )
 
     prog = h["controller"].process_frame(_dummy_frame(1))
     assert prog.last_rejection_reason == SampleRejectionReason.MULTIPLE_FACES
@@ -431,18 +481,34 @@ def test_scenario_8_intended_person_moving_while_background_person_present():
 
     # Frame 1: Only Dr. Nehal alone -> Locks target
     h["embedder"].set_vector(_make_unit_vector(501))
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 140.0, 140.0), confidence=0.92, landmarks=_front_landmarks(220.0, 220.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 140.0, 140.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(220.0, 220.0),
+            )
+        ]
+    )
     prog1 = h["controller"].process_frame(_dummy_frame(1))
     assert prog1.samples_collected == 1
     assert prog1.last_rejection_reason is None
 
     # Frame 2: Background person steps in while Dr. Nehal shifts slightly
-    h["detector"].set_detections([
-        FaceDetection(bbox=(155.0, 152.0, 138.0, 138.0), confidence=0.91, landmarks=_front_landmarks(224.0, 221.0)),
-        FaceDetection(bbox=(400.0, 100.0, 55.0, 55.0), confidence=0.89, landmarks=_front_landmarks(427.0, 127.0)),
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(155.0, 152.0, 138.0, 138.0),
+                confidence=0.91,
+                landmarks=_front_landmarks(224.0, 221.0),
+            ),
+            FaceDetection(
+                bbox=(400.0, 100.0, 55.0, 55.0),
+                confidence=0.89,
+                landmarks=_front_landmarks(427.0, 127.0),
+            ),
+        ]
+    )
     prog2 = h["controller"].process_frame(_dummy_frame(2))
     # Must reject due to multiple faces, NOT switch to the background person!
     assert prog2.last_rejection_reason == SampleRejectionReason.MULTIPLE_FACES
@@ -452,9 +518,15 @@ def test_scenario_8_intended_person_moving_while_background_person_present():
 
     # Frame 3: Background person steps out -> Collection resumes for Dr. Nehal
     h["embedder"].set_vector(_make_unit_vector(502))
-    h["detector"].set_detections([
-        FaceDetection(bbox=(156.0, 154.0, 138.0, 138.0), confidence=0.92, landmarks=_front_landmarks(225.0, 223.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(156.0, 154.0, 138.0, 138.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(225.0, 223.0),
+            )
+        ]
+    )
     prog3 = h["controller"].process_frame(_dummy_frame(3))
     assert prog3.last_rejection_reason is None
     assert prog3.samples_collected == 2
@@ -469,16 +541,28 @@ def test_scenario_9_intended_person_temporarily_losing_tracking():
 
     # Frame 1: Locks Dr. Nehal
     h["embedder"].set_vector(_make_unit_vector(601))
-    h["detector"].set_detections([
-        FaceDetection(bbox=(150.0, 150.0, 140.0, 140.0), confidence=0.92, landmarks=_front_landmarks(220.0, 220.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(150.0, 150.0, 140.0, 140.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(220.0, 220.0),
+            )
+        ]
+    )
     prog1 = h["controller"].process_frame(_dummy_frame(1))
     assert prog1.samples_collected == 1
 
     # Frame 2: Dr. Nehal blinks/turns away momentarily, only a background face on the far right is detected
-    h["detector"].set_detections([
-        FaceDetection(bbox=(500.0, 300.0, 60.0, 60.0), confidence=0.75, landmarks=_front_landmarks(530.0, 330.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(500.0, 300.0, 60.0, 60.0),
+                confidence=0.75,
+                landmarks=_front_landmarks(530.0, 330.0),
+            )
+        ]
+    )
     prog2 = h["controller"].process_frame(_dummy_frame(2))
     # Must NOT jump to the background face! Reports NO_FACE for target
     assert prog2.last_rejection_reason == SampleRejectionReason.NO_FACE
@@ -486,9 +570,15 @@ def test_scenario_9_intended_person_temporarily_losing_tracking():
 
     # Frame 3: Dr. Nehal returns
     h["embedder"].set_vector(_make_unit_vector(602))
-    h["detector"].set_detections([
-        FaceDetection(bbox=(152.0, 149.0, 140.0, 140.0), confidence=0.92, landmarks=_front_landmarks(222.0, 219.0))
-    ])
+    h["detector"].set_detections(
+        [
+            FaceDetection(
+                bbox=(152.0, 149.0, 140.0, 140.0),
+                confidence=0.92,
+                landmarks=_front_landmarks(222.0, 219.0),
+            )
+        ]
+    )
     prog3 = h["controller"].process_frame(_dummy_frame(3))
     assert prog3.last_rejection_reason is None
     assert prog3.samples_collected == 2
@@ -512,9 +602,9 @@ def test_scenario_10_valid_single_person_enrollment_across_stages():
     for f in range(1, 11):
         vec = _make_unit_vector(1000 + f)
         h["embedder"].set_vector(vec)
-        h["detector"].set_detections([
-            FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.92, landmarks=front_lm)
-        ])
+        h["detector"].set_detections(
+            [FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.92, landmarks=front_lm)]
+        )
         prog = h["controller"].process_frame(_dummy_frame(f))
         assert prog.samples_collected == f
 
@@ -531,9 +621,9 @@ def test_scenario_10_valid_single_person_enrollment_across_stages():
     for f in range(11, 21):
         vec = _make_unit_vector(2000 + f)
         h["embedder"].set_vector(vec)
-        h["detector"].set_detections([
-            FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.85, landmarks=right_lm)
-        ])
+        h["detector"].set_detections(
+            [FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.85, landmarks=right_lm)]
+        )
         prog = h["controller"].process_frame(_dummy_frame(f))
         assert prog.samples_collected == f
 
@@ -550,9 +640,9 @@ def test_scenario_10_valid_single_person_enrollment_across_stages():
     for f in range(21, 31):
         vec = _make_unit_vector(3000 + f)
         h["embedder"].set_vector(vec)
-        h["detector"].set_detections([
-            FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.85, landmarks=left_lm)
-        ])
+        h["detector"].set_detections(
+            [FaceDetection(bbox=(150.0, 150.0, 120.0, 120.0), confidence=0.85, landmarks=left_lm)]
+        )
         prog = h["controller"].process_frame(_dummy_frame(f))
         assert prog.samples_collected == f
 

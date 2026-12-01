@@ -232,19 +232,41 @@ def test_kiosk_identity_category_and_language_combinations() -> None:
     from dh360_hi.backend.robot_registry import RobotRecord
 
     cases = [
-        {"category": "institution", "language": "en", "expected_mode": "education", "expected_name": "KBCON"},
-        {"category": "institution", "language": "bn", "expected_mode": "education", "expected_name": "কেবিকন"},
-        {"category": "healthcare", "language": "en", "expected_mode": "healthcare", "expected_name": "KBCON"},
-        {"category": "healthcare", "language": "bn", "expected_mode": "healthcare", "expected_name": "কেবিকন"},
+        {
+            "category": "institution",
+            "language": "en",
+            "expected_mode": "education",
+            "expected_name": "KBCON",
+        },
+        {
+            "category": "institution",
+            "language": "bn",
+            "expected_mode": "education",
+            "expected_name": "কেবিকন",
+        },
+        {
+            "category": "healthcare",
+            "language": "en",
+            "expected_mode": "healthcare",
+            "expected_name": "KBCON",
+        },
+        {
+            "category": "healthcare",
+            "language": "bn",
+            "expected_mode": "healthcare",
+            "expected_name": "কেবিকন",
+        },
     ]
 
     for case in cases:
-        rec = RobotRecord.from_dict({
-            "id": "Kb-001",
-            "name": "KB",
-            "category": case["category"],
-            "language": case["language"],
-        })
+        rec = RobotRecord.from_dict(
+            {
+                "id": "Kb-001",
+                "name": "KB",
+                "category": case["category"],
+                "language": case["language"],
+            }
+        )
         assert rec.name == case["expected_name"]
         assert rec.category == case["category"]
         assert rec.language == case["language"]
@@ -286,19 +308,29 @@ def test_kiosk_state_bilingual_brand_name() -> None:
     assert res_bn.json()["name"] == "কেবিকন"
 
 
-def test_robot_registry_mtime_dynamic_reload(temp_config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_robot_registry_mtime_dynamic_reload(
+    temp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """RobotRegistry must dynamically reload when the offline cache file is updated on disk."""
     cache_file = temp_config_dir / "robot_config.json"
-    cache_file.write_text(json.dumps({
-        "robot_id": "Kb-001",
-        "name": "KB",
-        "language": "bn",
-        "category": "institution",
-    }), encoding="utf-8")
+    cache_file.write_text(
+        json.dumps(
+            {
+                "robot_id": "Kb-001",
+                "name": "KB",
+                "language": "bn",
+                "category": "institution",
+            }
+        ),
+        encoding="utf-8",
+    )
 
     from dh360_hi.backend import robot_registry
+
     monkeypatch.setattr(robot_registry, "OFFLINE_CONFIG_CACHE_CANDIDATES", [cache_file])
-    monkeypatch.setattr(robot_registry, "ROBOT_ID_FILE_CANDIDATES", [temp_config_dir / "robot.json"])
+    monkeypatch.setattr(
+        robot_registry, "ROBOT_ID_FILE_CANDIDATES", [temp_config_dir / "robot.json"]
+    )
 
     RobotRegistry.reset_instance()
     registry = RobotRegistry.get_instance()
@@ -308,15 +340,21 @@ def test_robot_registry_mtime_dynamic_reload(temp_config_dir: Path, monkeypatch:
     assert robot1.category == "institution"
 
     # Now update file on disk with English and Healthcare
-    cache_file.write_text(json.dumps({
-        "robot_id": "Kb-001",
-        "name": "KB",
-        "language": "en",
-        "category": "healthcare",
-    }), encoding="utf-8")
+    cache_file.write_text(
+        json.dumps(
+            {
+                "robot_id": "Kb-001",
+                "name": "KB",
+                "language": "en",
+                "category": "healthcare",
+            }
+        ),
+        encoding="utf-8",
+    )
     # Touch mtime to ensure it is in the future
     new_mtime = cache_file.stat().st_mtime + 2.0
     import os
+
     os.utime(cache_file, (new_mtime, new_mtime))
 
     robot2 = registry.get_active_robot()

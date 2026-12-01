@@ -429,10 +429,15 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                 continue
             if not entry.embeddings:
                 continue
-            if entry.model_name != self._config.model_name or entry.model_version != self._config.model_version:
+            if (
+                entry.model_name != self._config.model_name
+                or entry.model_version != self._config.model_version
+            ):
                 continue
 
-            person_sim = max(compute_cosine_similarity(candidate_vector, e) for e in entry.embeddings)
+            person_sim = max(
+                compute_cosine_similarity(candidate_vector, e) for e in entry.embeddings
+            )
             if person_sim > top_other_sim:
                 top_other_sim = person_sim
                 top_other_entry = entry
@@ -721,7 +726,9 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                 s.locked_target_bbox = target_detection.bbox
                 s.target_lost_frames = 0
             else:
-                is_match, _ = _match_detection_to_target(target_detection.bbox, s.locked_target_bbox)
+                is_match, _ = _match_detection_to_target(
+                    target_detection.bbox, s.locked_target_bbox
+                )
                 if is_match:
                     s.locked_target_bbox = target_detection.bbox
                     s.target_lost_frames = 0
@@ -732,7 +739,9 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                     s.last_face_detected = False
                     s.last_face_bbox = None
                     s.last_rejection_reason = SampleRejectionReason.NO_FACE
-                    s.last_rejection_details = "Enrolling target person not tracked; please face the camera"
+                    s.last_rejection_details = (
+                        "Enrolling target person not tracked; please face the camera"
+                    )
                     s.rejection_counts[SampleRejectionReason.NO_FACE.value] += 1
                     return self._build_progress(s)
         elif s.locked_target_bbox is None:
@@ -786,7 +795,9 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                 if s.target_lost_frames >= 15:
                     s.locked_target_bbox = None  # Reset lock after prolonged absence
                 s.last_rejection_reason = SampleRejectionReason.NO_FACE
-                s.last_rejection_details = "Enrolling target person not tracked; please face the camera"
+                s.last_rejection_details = (
+                    "Enrolling target person not tracked; please face the camera"
+                )
                 s.rejection_counts[SampleRejectionReason.NO_FACE.value] += 1
                 return self._build_progress(s)
 
@@ -798,8 +809,7 @@ class FaceEnrollmentController(BaseFaceEnrollment):
                 and (
                     d.confidence >= 0.40
                     and (
-                        d.area >= 0.08 * target_detection.area
-                        or min(d.bbox[2], d.bbox[3]) >= 24.0
+                        d.area >= 0.08 * target_detection.area or min(d.bbox[2], d.bbox[3]) >= 24.0
                     )
                 )
             ]
@@ -1022,9 +1032,7 @@ class FaceEnrollmentController(BaseFaceEnrollment):
 
         if conflict_reason == SampleRejectionReason.UNCERTAIN_IDENTITY:
             s.last_rejection_reason = SampleRejectionReason.UNCERTAIN_IDENTITY
-            s.last_rejection_details = (
-                "Potential duplicate identity detected with borderline confidence. Enrollment has been paused for review."
-            )
+            s.last_rejection_details = "Potential duplicate identity detected with borderline confidence. Enrollment has been paused for review."
             s.conflict_person_id = conf_pid
             s.conflict_display_name = conf_name
             s.conflict_similarity = conf_sim
@@ -1309,9 +1317,7 @@ class FaceEnrollmentController(BaseFaceEnrollment):
 
             if conflict_reason == SampleRejectionReason.UNCERTAIN_IDENTITY:
                 s.state = EnrollmentState.FAILED
-                err_msg = (
-                    "Cannot commit enrollment: potential duplicate identity detected with borderline confidence."
-                )
+                err_msg = "Cannot commit enrollment: potential duplicate identity detected with borderline confidence."
                 logger.warning(
                     "Commit rejected: biometric template similarity %.4f with '%s' in uncertain range [%.2f, %.2f)",
                     conf_sim,

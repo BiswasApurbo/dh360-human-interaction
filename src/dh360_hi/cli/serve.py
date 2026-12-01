@@ -190,6 +190,7 @@ def handle_serve(args: argparse.Namespace) -> int:
                 raise
 
     # Instantiate single AuthorizationController bound to live session manager
+    assert service is not None
     assert service.runtime is not None
     assert service.runtime.session_manager is not None
     timeout_sec = getattr(config.runtime, "session_timeout_seconds", 30.0)
@@ -296,9 +297,7 @@ def handle_serve(args: argparse.Namespace) -> int:
             tts_provider=tts_provider,
             default_language=robot_default_lang,
             shared_capture=shared_capture,
-            inactivity_timeout_seconds=float(
-                os.getenv("KBCON_LISTENING_TIMEOUT_SECONDS", "10.0")
-            ),
+            inactivity_timeout_seconds=float(os.getenv("KBCON_LISTENING_TIMEOUT_SECONDS", "10.0")),
         )
         dialogue_coord._set_state("idle")
 

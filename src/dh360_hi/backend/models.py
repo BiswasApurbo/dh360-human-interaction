@@ -448,7 +448,7 @@ class KnowledgeItemRecord:
     """Representation of a persistent Q&A knowledge item within a mode."""
 
     item_id: str
-    mode_id: str
+    mode_id: str | None  # None marks a general item shared by every mode
     question_en: str = ""
     answer_en: str = ""
     question_bn: str = ""

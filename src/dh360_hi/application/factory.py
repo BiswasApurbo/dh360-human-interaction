@@ -31,7 +31,7 @@ from dh360_hi.vision.frame import FrameSource, SyntheticFrameSource
 from dh360_hi.vision.identity_state import IdentityStateManager
 from dh360_hi.vision.presence_debouncer import PresenceDebouncer
 from dh360_hi.vision.quality_gate import BaseFaceQualityGate, FaceQualityGate
-from dh360_hi.vision.recognition import BaseFaceRecognizer, FaceRecognizer
+from dh360_hi.vision.recognition import BaseFaceRecognizer, FaceRecognizer, InMemoryGallery
 from dh360_hi.vision.target_selector import BaseTargetSelector, InteractionTargetSelector
 from dh360_hi.vision.tracker import BaseFaceTracker, FaceTracker
 from dh360_hi.vision.two_rate_pipeline import TwoRatePerceptionPipeline

@@ -321,7 +321,11 @@ def mic_producer_loop(ws, device_index=None, audio_queue=None, max_duration: flo
                     break
 
                 if not _hold_event.is_set():
-                    silent = np.zeros(OUT_CHUNK_SAMPLES, dtype=np.int16) if np is not None else b"\x00" * (OUT_CHUNK_SAMPLES * 2)
+                    silent = (
+                        np.zeros(OUT_CHUNK_SAMPLES, dtype=np.int16)
+                        if np is not None
+                        else b"\x00" * (OUT_CHUNK_SAMPLES * 2)
+                    )
                     ws.send(silent.tobytes() if hasattr(silent, "tobytes") else silent)
                     continue
 
@@ -353,7 +357,11 @@ def mic_producer_loop(ws, device_index=None, audio_queue=None, max_duration: flo
             # Check hold state
             if not _hold_event.is_set():
                 # Send silence to keep connection alive but ignore input
-                silent = np.zeros(OUT_CHUNK_SAMPLES, dtype=np.int16) if np is not None else b"\x00" * (OUT_CHUNK_SAMPLES * 2)
+                silent = (
+                    np.zeros(OUT_CHUNK_SAMPLES, dtype=np.int16)
+                    if np is not None
+                    else b"\x00" * (OUT_CHUNK_SAMPLES * 2)
+                )
                 ws.send(silent.tobytes() if hasattr(silent, "tobytes") else silent)
                 continue
 
@@ -389,9 +397,8 @@ def listen_once(live_callback=None, audio_queue=None, api_key: str | None = None
 
     _stop_event.clear()
     _dispatch_event.clear()
-    if not _hold_event.is_set():
-        if not _hold_event.wait(timeout=0.5):
-            return ""
+    if not _hold_event.is_set() and not _hold_event.wait(timeout=0.5):
+        return ""
     global _live_callback
     _live_callback = live_callback
 

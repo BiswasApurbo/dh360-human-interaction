@@ -397,7 +397,10 @@ class DialogueCoordinator:
             if self._is_microphone_muted:
                 logger.debug("DialogueCoordinator: wake word detected but microphone is muted")
                 return
-            if self._current_state in ("thinking", "answering", "speaking") or self.is_speaker_active:
+            if (
+                self._current_state in ("thinking", "answering", "speaking")
+                or self.is_speaker_active
+            ):
                 logger.debug(
                     "DialogueCoordinator: wake word detected during active %s or speaker playback; ignoring",
                     self._current_state,
@@ -910,7 +913,9 @@ class DialogueCoordinator:
                     if target_lang == "bn"
                     else "Robot is currently speaking. Please wait until speech finishes."
                 )
-                logger.info("DialogueCoordinator: voice turn rejected because speaker is actively playing")
+                logger.info(
+                    "DialogueCoordinator: voice turn rejected because speaker is actively playing"
+                )
                 return DialogueTurn(
                     role="model",
                     text=busy_msg,
@@ -942,7 +947,9 @@ class DialogueCoordinator:
                         if target_lang == "bn"
                         else "Robot is currently speaking. Please wait until speech finishes."
                     )
-                    logger.info("DialogueCoordinator: voice turn rejected because speaker is actively playing")
+                    logger.info(
+                        "DialogueCoordinator: voice turn rejected because speaker is actively playing"
+                    )
                     return DialogueTurn(
                         role="model",
                         text=busy_msg,
@@ -968,7 +975,7 @@ class DialogueCoordinator:
                 try:
                     transcription = self._stt_provider.listen_utterance(language_hint=target_lang)
                     prompt_text = (transcription or "").strip()
-                except HardwareUnavailableError as exc:
+                except HardwareUnavailableError:
                     fallback = get_fallback_message("hardware_unavailable", target_lang)
                     self._set_state("error", error="HARDWARE_UNAVAILABLE")
                     return DialogueTurn(
@@ -1425,7 +1432,7 @@ class DialogueCoordinator:
                         if self._is_microphone_muted
                         else ("error" if error_code else "listening")
                     )
-                    should_arm_timer = (final_state == "listening")
+                    should_arm_timer = final_state == "listening"
 
             self._set_state(final_state, turn_id=turn_id)
             if should_arm_timer:
@@ -1540,7 +1547,10 @@ class DialogueCoordinator:
                     else "Microphone is currently muted."
                 )
                 self._set_state("muted")
-                yield {"event": "error", "data": {"error": "MICROPHONE_MUTED", "message": muted_msg}}
+                yield {
+                    "event": "error",
+                    "data": {"error": "MICROPHONE_MUTED", "message": muted_msg},
+                }
                 yield {
                     "event": "done",
                     "data": {
@@ -1558,7 +1568,10 @@ class DialogueCoordinator:
                 if self._stt_provider is None:
                     fallback = get_fallback_message("stt_error", target_lang)
                     self._set_state("error", error="STT_UNAVAILABLE")
-                    yield {"event": "error", "data": {"error": "STT_UNAVAILABLE", "message": fallback}}
+                    yield {
+                        "event": "error",
+                        "data": {"error": "STT_UNAVAILABLE", "message": fallback},
+                    }
                     yield {
                         "event": "done",
                         "data": {
@@ -1575,7 +1588,7 @@ class DialogueCoordinator:
                 try:
                     transcription = self._stt_provider.listen_utterance(language_hint=target_lang)
                     prompt_text = (transcription or "").strip()
-                except HardwareUnavailableError as exc:
+                except HardwareUnavailableError:
                     fallback = get_fallback_message("hardware_unavailable", target_lang)
                     self._set_state("error", error="HARDWARE_UNAVAILABLE")
                     yield {
@@ -1783,7 +1796,10 @@ class DialogueCoordinator:
                 else:
                     full_response_text = get_fallback_message("llm_error", target_lang)
                     error_code = "LLM_UNAVAILABLE"
-                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
+                    yield {
+                        "event": "token",
+                        "data": {"turn_id": turn_id, "token": full_response_text},
+                    }
             else:
                 try:
                     stream_fn = getattr(self._llm_provider, "generate_response_stream", None)
@@ -1798,7 +1814,10 @@ class DialogueCoordinator:
                             if token:
                                 self._update_turn(turn_id, "receiving")
                                 full_response_text += token
-                                yield {"event": "token", "data": {"turn_id": turn_id, "token": token}}
+                                yield {
+                                    "event": "token",
+                                    "data": {"turn_id": turn_id, "token": token},
+                                }
                     else:
                         full_response_text = self._llm_provider.generate_response(
                             prompt=prompt_text,
@@ -1806,24 +1825,39 @@ class DialogueCoordinator:
                             language=target_lang,
                             session_history=history_snapshot,
                         )
-                        yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
+                        yield {
+                            "event": "token",
+                            "data": {"turn_id": turn_id, "token": full_response_text},
+                        }
                 except (ProviderNetworkError, ProviderTimeoutError) as exc:
                     full_response_text = get_fallback_message("network_error", target_lang)
                     error_code = exc.code
-                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
+                    yield {
+                        "event": "token",
+                        "data": {"turn_id": turn_id, "token": full_response_text},
+                    }
                 except ProviderQuotaExhaustedError as exc:
                     full_response_text = get_fallback_message("quota_exhausted", target_lang)
                     error_code = exc.code
-                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
+                    yield {
+                        "event": "token",
+                        "data": {"turn_id": turn_id, "token": full_response_text},
+                    }
                 except (LLMProviderError, ProviderError) as exc:
                     full_response_text = get_fallback_message("llm_error", target_lang)
                     error_code = exc.code
-                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
+                    yield {
+                        "event": "token",
+                        "data": {"turn_id": turn_id, "token": full_response_text},
+                    }
                 except Exception as exc:
                     logger.exception("DialogueCoordinator: streaming generation failed: %s", exc)
                     full_response_text = get_fallback_message("llm_error", target_lang)
                     error_code = "LLM_ERROR"
-                    yield {"event": "token", "data": {"turn_id": turn_id, "token": full_response_text}}
+                    yield {
+                        "event": "token",
+                        "data": {"turn_id": turn_id, "token": full_response_text},
+                    }
 
             with self._state_lock:
                 session_alive = (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import threading
@@ -14,6 +15,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -287,7 +290,9 @@ class WebcamFrameSource(FrameSource):
                             pass
                 if v4l_indices:
                     if self.camera_index in v4l_indices:
-                        candidates = [self.camera_index] + [i for i in v4l_indices if i != self.camera_index]
+                        candidates = [self.camera_index] + [
+                            i for i in v4l_indices if i != self.camera_index
+                        ]
                     else:
                         candidates = list(v4l_indices)
                 else:

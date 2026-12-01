@@ -242,5 +242,7 @@ def test_retrieval_isolation_between_institutions(test_db_and_client):
     assert any("10616" in f for f in sq_facts)
 
     # Hospital mode must NOT return university VC or admissions
-    univ_facts_in_hosp = ks.get_public_facts("What are the university admissions requirements?", language="en")
+    univ_facts_in_hosp = ks.get_public_facts(
+        "What are the university admissions requirements?", language="en"
+    )
     assert not any("admission" in f.lower() for f in univ_facts_in_hosp)
