@@ -309,85 +309,48 @@ async function runTests() {
     assert.equal(data.error, "FORBIDDEN");
   });
 
-  await test("3.3 Admin CAN update category of assigned robot -> HTTP 200", async () => {
-    lastForwardedPayload = null;
-    const req = new Request("http://localhost:3000/api/admin/robots", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${ADMIN_TOKEN}`,
-      },
-      body: JSON.stringify({
-        robotId: "Kb-001",
-        category: "healthcare",
-      }),
+  // The fallback used without Firestore access cannot verify ownership, so it must
+  // refuse every Admin update and send nothing to the backend.
+  const adminUpdates = [
+    ["3.3 category", { category: "healthcare" }],
+    ["3.4 category and knowledge mode", { category: "healthcare", knowledgeModeId: "hosp-square" }],
+    ["3.5 language", { language: "en" }],
+    ["3.6 knowledge mode", { knowledgeModeId: "univ-ewu" }],
+    ["3.7 configuration", { config: { telemetryIntervalSec: 60 } }],
+  ];
+  for (const [label, changes] of adminUpdates) {
+    await test(`${label}: Admin update is refused without ownership verification -> HTTP 403`, async () => {
+      lastForwardedPayload = null;
+      const req = new Request("http://localhost:3000/api/admin/robots", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ADMIN_TOKEN}`,
+        },
+        body: JSON.stringify({ robotId: "Kb-001", ...changes }),
+      });
+      const res = await PATCH(req);
+      const data = await res.json();
+      assert.equal(res.status, 403);
+      assert.equal(data.error, "FORBIDDEN");
+      assert.equal(lastForwardedPayload, null, "nothing reaches the backend");
     });
-    const res = await PATCH(req);
-    const data = await res.json();
-    assert.equal(res.status, 200);
-    assert.equal(data.success, true);
-    assert.equal(lastForwardedPayload.category, "healthcare");
-  });
+  }
 
-  await test("3.3b Admin CAN switch category and knowledge mode in one request -> HTTP 200", async () => {
+  await test("3.8 Superadmin update still works through the fallback -> HTTP 200", async () => {
     lastForwardedPayload = null;
     const req = new Request("http://localhost:3000/api/admin/robots", {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${ADMIN_TOKEN}`,
+        Authorization: `Bearer ${SUPER_ADMIN_TOKEN}`,
       },
-      body: JSON.stringify({
-        robotId: "Kb-001",
-        category: "healthcare",
-        knowledgeModeId: "hosp-square",
-      }),
+      body: JSON.stringify({ robotId: "Kb-001", category: "healthcare", language: "en" }),
     });
     const res = await PATCH(req);
     assert.equal(res.status, 200);
     assert.equal(lastForwardedPayload.category, "healthcare");
-    assert.equal(lastForwardedPayload.knowledgeModeId, "hosp-square");
-    assert.equal(lastForwardedPayload.adminId, undefined);
-  });
-
-  await test("3.4 Admin CAN update language of assigned robot -> HTTP 200", async () => {
-    lastForwardedPayload = null;
-    const req = new Request("http://localhost:3000/api/admin/robots", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${ADMIN_TOKEN}`,
-      },
-      body: JSON.stringify({
-        robotId: "Kb-001",
-        language: "en",
-      }),
-    });
-    const res = await PATCH(req);
-    const data = await res.json();
-    assert.equal(res.status, 200);
-    assert.equal(data.success, true);
     assert.equal(lastForwardedPayload.language, "en");
-  });
-
-  await test("3.5 Admin CAN assign compatible knowledge mode to assigned robot -> HTTP 200", async () => {
-    lastForwardedPayload = null;
-    const req = new Request("http://localhost:3000/api/admin/robots", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${ADMIN_TOKEN}`,
-      },
-      body: JSON.stringify({
-        robotId: "Kb-001",
-        knowledgeModeId: "univ-ewu",
-      }),
-    });
-    const res = await PATCH(req);
-    const data = await res.json();
-    assert.equal(res.status, 200);
-    assert.equal(data.success, true);
-    assert.equal(lastForwardedPayload.knowledgeModeId, "univ-ewu");
   });
 
   mockServer.close();

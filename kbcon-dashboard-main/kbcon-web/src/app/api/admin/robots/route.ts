@@ -235,6 +235,17 @@ export async function PATCH(request: Request) {
   }
 
   if (!hasServerAdminCredentials()) {
+    // Robot ownership can only be verified with Firestore access, and the backend update
+    // route does not check it. Without that access, Admin updates are refused.
+    if (!isSuper) {
+      return NextResponse.json(
+        {
+          error: "FORBIDDEN",
+          message: "Robot ownership cannot be verified right now, so this update was not saved.",
+        },
+        { status: 403 }
+      );
+    }
     try {
       const res = await forwardAdminRequestToBackend("/admin/robots", "PATCH", body);
       const data = await res.json().catch(() => ({}));
