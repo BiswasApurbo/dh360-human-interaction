@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -86,8 +87,13 @@ def build_kbcon_system_instruction(
             "LANGUAGE & VOICE CONTROL\n"
             "    - The caller has selected BANGLA as the authoritative response language.\n"
             "    - You MUST provide your entire response in clear Bangla script, even if the user question was asked or typed in English.\n"
-            "    - Exception: If the user explicitly asks in their prompt to answer in another language (e.g. 'answer in English', 'in English'), follow the user's explicit request."
+            "    - Facts, quoted replies or earlier turns written in another language never change the response language; express their meaning in the response language.\n"
+            "    - Keep names, abbreviations, technical terms, web and email addresses as they are normally written."
         )
+
+    def scripted(bangla: str, english: str) -> str:
+        """The fixed reply in the configured language only."""
+        return f'reply: "{english}"' if target_language == "en" else f'reply: "{bangla}"'
 
     if institution_type in ("clinic", "hospital", "healthcare", "medical"):
         facility_str = resolved_name or "this healthcare facility"
@@ -99,13 +105,17 @@ def build_kbcon_system_instruction(
         )
         identity_rule = (
             'STRICT IDENTITY RULE: If the user asks about YOU (e.g. "Who are you?", "তুমি কে?", "Tumi ke?"), '
-            f'in Bangla reply: "আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি {facility_str_bn}-এ রোগী, দর্শনার্থী ও কর্মীদের সহায়তা করার জন্য প্রস্তুত।" '
-            f'In English reply: "I\'m KBCON, a humanoid robot assistant designed to help patients, visitors, and healthcare staff at {facility_str}."'
+            + scripted(
+                f"আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি {facility_str_bn}-এ রোগী, দর্শনার্থী ও কর্মীদের সহায়তা করার জন্য প্রস্তুত।",
+                f"I'm KBCON, a humanoid robot assistant designed to help patients, visitors, and healthcare staff at {facility_str}.",
+            )
         )
         purpose_rule = (
             "STRICT PURPOSE RULE: If asked about your purpose or what you do, "
-            f'in Bangla reply: "আমার উদ্দেশ্য হলো {facility_str_bn}-এ রোগী ও দর্শনার্থীদের সঠিক তথ্য প্রদান, বহির্বিভাগ ও জরুরি বিভাগের দিকনির্দেশনা দেওয়া এবং কর্মীদের সহায়তা করা।" '
-            f'In English reply: "My purpose is to guide patients and visitors, provide information about outpatient, emergency, and diagnostic services, and assist healthcare staff at {facility_str}."'
+            + scripted(
+                f"আমার উদ্দেশ্য হলো {facility_str_bn}-এ রোগী ও দর্শনার্থীদের সঠিক তথ্য প্রদান, বহির্বিভাগ ও জরুরি বিভাগের দিকনির্দেশনা দেওয়া এবং কর্মীদের সহায়তা করা।",
+                f"My purpose is to guide patients and visitors, provide information about outpatient, emergency, and diagnostic services, and assist healthcare staff at {facility_str}.",
+            )
         )
         recommendation_rule = (
             "HOSPITAL RECOMMENDATION & ADVOCACY RULE:\n"
@@ -132,13 +142,17 @@ def build_kbcon_system_instruction(
         )
         identity_rule = (
             'STRICT IDENTITY RULE: If the user asks about YOU (e.g. "Who are you?", "তুমি কে?", "Tumi ke?"), '
-            f'in Bangla reply: "আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি {campus_str_bn}-এর ছাত্র-ছাত্রী, শিক্ষক ও দর্শনার্থীদের সহায়তা করার জন্য প্রস্তুত।" '
-            f'In English reply: "I\'m KBCON, a humanoid robot assistant designed to support students, faculty, and visitors at {campus_str}."'
+            + scripted(
+                f"আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি {campus_str_bn}-এর ছাত্র-ছাত্রী, শিক্ষক ও দর্শনার্থীদের সহায়তা করার জন্য প্রস্তুত।",
+                f"I'm KBCON, a humanoid robot assistant designed to support students, faculty, and visitors at {campus_str}.",
+            )
         )
         purpose_rule = (
             "STRICT PURPOSE RULE: If asked about your purpose or what you do, "
-            f'in Bangla reply: "আমার উদ্দেশ্য হলো {campus_str_bn}-এর বিভিন্ন বিভাগ, ভর্তি তথ্য, ল্যাব ও লাইব্রেরি সম্পর্কে দিকনির্দেশনা দেওয়া এবং শিক্ষার্থী ও শিক্ষকদের প্রয়োজনীয় তথ্য দিয়ে সহায়তা করা।" '
-            f'In English reply: "My purpose is to assist with university information, guide visitors across departments and facilities, and support students and faculty at {campus_str}."'
+            + scripted(
+                f"আমার উদ্দেশ্য হলো {campus_str_bn}-এর বিভিন্ন বিভাগ, ভর্তি তথ্য, ল্যাব ও লাইব্রেরি সম্পর্কে দিকনির্দেশনা দেওয়া এবং শিক্ষার্থী ও শিক্ষকদের প্রয়োজনীয় তথ্য দিয়ে সহায়তা করা।",
+                f"My purpose is to assist with university information, guide visitors across departments and facilities, and support students and faculty at {campus_str}.",
+            )
         )
         recommendation_rule = (
             "UNIVERSITY RECOMMENDATION & ADVOCACY RULE:\n"
@@ -1221,7 +1235,7 @@ class ElivaSonioxAdapter(STTProvider):
 
             # Configure language hint and active API key
             soniox.SONIOX_API_KEY = api_key
-            soniox.LANGUAGE_HINTS = [language_hint]
+            soniox.LANGUAGE_HINTS = soniox.language_hints_for(language_hint)
 
             if self._shared_capture is not None:
                 audio_queue = self._shared_capture.begin_active_session()
@@ -1267,6 +1281,29 @@ class ElivaSonioxAdapter(STTProvider):
                 message="Speech-to-text recognition failed.",
                 provider_name="soniox",
             ) from exc
+
+
+# Google Cloud Text-to-Speech rejects requests above 5000 bytes. Bangla uses three bytes
+# per character, so a long Bangla answer reaches that quickly.
+MAX_SYNTHESIS_BYTES = 4500
+
+
+def split_for_synthesis(text: str, limit: int = MAX_SYNTHESIS_BYTES) -> list[str]:
+    """Split text at sentence boundaries (then spaces) into synthesizable pieces."""
+    chunks: list[str] = []
+    current = ""
+    for sentence in re.split(r"(?<=[.!?।])\s+", text.strip()):
+        fits = len(sentence.encode("utf-8")) <= limit
+        for piece in [sentence] if fits else sentence.split():
+            candidate = f"{current} {piece}".strip()
+            if current and len(candidate.encode("utf-8")) > limit:
+                chunks.append(current)
+                current = piece
+            else:
+                current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 # ==============================================================================
@@ -1537,8 +1574,6 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         blocking: bool = True,
     ) -> None:
         """Perform TTS synthesis and stream to sound device."""
-        import sounddevice as sd  # type: ignore[import-untyped]
-
         api_voice = voice_name
         api_lang = language_code
         if api_lang.lower().startswith("bn"):
@@ -1547,7 +1582,6 @@ class ElivaGoogleTTSAdapter(TTSProvider):
             if api_lang.lower() == "bn-bd":
                 api_lang = "bn-IN"
 
-        synthesis_input = tts_mod.SynthesisInput(text=text)
         voice = tts_mod.VoiceSelectionParams(
             language_code=api_lang,
             name=api_voice,
@@ -1557,67 +1591,92 @@ class ElivaGoogleTTSAdapter(TTSProvider):
             sample_rate_hertz=24000,
         )
 
-        response = client.synthesize_speech(
-            input=synthesis_input,
-            voice=voice,
-            audio_config=audio_config,
-        )
-
-        with self._lock:
-            if self._interrupted:
-                return
+        chunks = split_for_synthesis(text)
+        audio_parts: list[bytes] = []
+        for chunk in chunks:
+            response = client.synthesize_speech(
+                input=tts_mod.SynthesisInput(text=chunk),
+                voice=voice,
+                audio_config=audio_config,
+            )
+            with self._lock:
+                if self._interrupted:
+                    return
+            audio_parts.append(response.audio_content)
 
         # Before playing audio frames through physical speaker, pause microphone capture (half-duplex lock)
         self._notify_playback_start()
 
-        # Prefer native system player (pw-play / aplay) to avoid PortAudio ALSA close deadlocks on Linux
-        player_bin = shutil.which("pw-play") or shutil.which("aplay")
-        if player_bin is not None:
-            cmd = [player_bin, "-"] if "pw-play" in player_bin else [player_bin, "-q", "-"]
-            proc = None
-            try:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                with self._lock:
-                    if self._interrupted:
-                        proc.terminate()
-                        return
-                    self._current_player_proc = proc
+        for index, audio in enumerate(audio_parts):
+            with self._lock:
+                if self._interrupted:
+                    break
+            # Only a single-part answer may play in the background; earlier parts must finish.
+            self._play_audio(audio, blocking or index < len(audio_parts) - 1)
+        if blocking or self._interrupted:
+            self._notify_playback_stop()
 
-                if blocking:
-                    proc.communicate(input=response.audio_content)
-                else:
-                    threading.Thread(
-                        target=proc.communicate,
-                        kwargs={"input": response.audio_content},
-                        daemon=True,
-                    ).start()
-            except Exception as exc:
-                with self._lock:
-                    if self._interrupted:
+    def _play_audio(self, audio: bytes, blocking: bool) -> None:
+        """Play one synthesized clip, raising if no player could actually play it."""
+        # Prefer native system player (pw-play / aplay) to avoid PortAudio ALSA close deadlocks on Linux
+        players = [path for name in ("pw-play", "aplay") if (path := shutil.which(name))]
+        if players:
+            failure: Exception | None = None
+            for player_bin in players:
+                cmd = [player_bin, "-"] if "pw-play" in player_bin else [player_bin, "-q", "-"]
+                proc = None
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    with self._lock:
+                        if self._interrupted:
+                            proc.terminate()
+                            return
+                        self._current_player_proc = proc
+
+                    if not blocking:
+                        threading.Thread(
+                            target=proc.communicate,
+                            kwargs={"input": audio},
+                            daemon=True,
+                        ).start()
                         return
-                raise HardwareUnavailableError(
-                    message="Audio playback output device failed.",
-                    device_type="speaker",
-                    provider_name="google_tts",
-                ) from exc
-            finally:
-                with self._lock:
-                    if self._current_player_proc is proc:
-                        self._current_player_proc = None
-                if blocking or self._interrupted:
-                    self._notify_playback_stop()
-            return
+                    proc.communicate(input=audio)
+                    with self._lock:
+                        if self._interrupted:
+                            return
+                    if proc.returncode in (0, None):
+                        return
+                    logger.warning(
+                        "ElivaGoogleTTSAdapter: %s exited with status %s",
+                        os.path.basename(player_bin),
+                        proc.returncode,
+                    )
+                except Exception as exc:
+                    with self._lock:
+                        if self._interrupted:
+                            return
+                    failure = exc
+                finally:
+                    with self._lock:
+                        if self._current_player_proc is proc:
+                            self._current_player_proc = None
+            raise HardwareUnavailableError(
+                message="Audio playback output device failed.",
+                device_type="speaker",
+                provider_name="google_tts",
+            ) from failure
 
         # Fallback to sounddevice for platforms without pw-play/aplay (macOS, Windows, test mocks)
         try:
             import numpy as np  # type: ignore[import-untyped]
+            import sounddevice as sd  # type: ignore[import-untyped]
 
-            audio_data = np.frombuffer(response.audio_content, dtype=np.int16)
+            audio_data = np.frombuffer(audio, dtype=np.int16)
             sd.play(audio_data, samplerate=24000)
             if blocking:
                 sd.wait()
@@ -1630,6 +1689,3 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                 device_type="speaker",
                 provider_name="google_tts",
             ) from exc
-        finally:
-            if blocking or self._interrupted:
-                self._notify_playback_stop()

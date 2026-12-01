@@ -29,6 +29,9 @@ CHUNK_MS = 30
 CHUNK_SAMPLES = int(TARGET_SAMPLE_RATE * CHUNK_MS / 1000)  # 480 samples = 960 bytes
 PRE_ROLL_SECONDS = 1.5
 MAX_PRE_ROLL_CHUNKS = int(PRE_ROLL_SECONDS * 1000 / CHUNK_MS)  # ~50 chunks = 48KB
+# Room for the audio spoken while the speech service connects or the network stalls
+# (1000 chunks = 30 s, under 1 MB). Memory only; nothing is stored.
+ACTIVE_QUEUE_CHUNKS = 1000
 
 
 class SharedMicrophoneCapture:
@@ -169,6 +172,9 @@ class SharedMicrophoneCapture:
         and re-enables wake detection if not muted.
         """
         with self._lock:
+            if not self._is_playback_active:
+                # Nothing was playing, so buffered audio is the user's speech: keep it.
+                return
             self._pre_roll_buffer.clear()
             if self._active_consumer_queue is not None:
                 while not self._active_consumer_queue.empty():
@@ -196,7 +202,7 @@ class SharedMicrophoneCapture:
             if self.wake_detector is not None:
                 self.wake_detector.disable()
 
-            consumer_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=120)
+            consumer_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=ACTIVE_QUEUE_CHUNKS)
 
             # Pre-load pre-roll buffer chunks if not in playback pause
             if not self._is_playback_active:
@@ -251,8 +257,7 @@ class SharedMicrophoneCapture:
                 try:
                     self._active_consumer_queue.put_nowait(chunk)
                 except queue.Full:
-                    # Drop oldest if queue fills up to avoid memory growth
-                    pass
+                    logger.warning("SharedMicrophoneCapture: speech queue full; audio dropped")
                 return None
 
             # 3. Otherwise, in Idle state, run local wake detector

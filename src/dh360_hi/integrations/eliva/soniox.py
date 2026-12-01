@@ -56,8 +56,33 @@ MIC_CHUNK_SAMPLES = int(MIC_SAMPLE_RATE * CHUNK_MS / 1000)
 OUT_CHUNK_SAMPLES = int(TARGET_SAMPLE_RATE * CHUNK_MS / 1000)
 
 SONIOX_MODEL = "stt-rt-v3"
-LANGUAGE_HINTS = ["bn"]
+LANGUAGE_HINTS = ["bn", "en"]
 ENABLE_ENDPOINT_DETECTION = True
+
+# End-of-utterance rules. All are measured from the last *new* words, so a pause between
+# sentences does not end a question while the speaker carries on.
+POST_SPEECH_TIMEOUT_SECONDS = 2.0  # quiet with no endpoint from Soniox
+ENDPOINT_GRACE_SECONDS = 1.5  # quiet after a Soniox <end>, allowing another sentence
+# Safety bound for a stuck stream only. Normal utterances end through the rules above.
+MAX_UTTERANCE_SECONDS = 120.0
+
+
+def language_hints_for(language: str) -> list[str]:
+    """Hint both supported languages, with the robot's configured language first."""
+    return ["en", "bn"] if language == "en" else ["bn", "en"]
+
+
+def no_speech_timeout_seconds() -> float:
+    """How long to wait for speech to start.
+
+    Kept just beyond the conversation inactivity timeout, which decides when to go idle.
+    A shorter value would drop the connection mid-wait and lose audio while reconnecting.
+    """
+    try:
+        return float(os.getenv("KBCON_LISTENING_TIMEOUT_SECONDS", "10.0")) + 2.0
+    except ValueError:
+        return 12.0
+
 
 # -----------------------
 # Callbacks
@@ -220,21 +245,22 @@ def render_tokens(final_tokens, non_final_tokens) -> str:
 def ws_receiver(
     ws,
     result_container,
-    silence_timeout: float = 6.0,
-    post_speech_timeout: float = 2.0,
-    max_duration: float = 15.0,
+    silence_timeout: float | None = None,
+    post_speech_timeout: float = POST_SPEECH_TIMEOUT_SECONDS,
+    max_duration: float = MAX_UTTERANCE_SECONDS,
 ):
+    if silence_timeout is None:
+        silence_timeout = no_speech_timeout_seconds()
     final_tokens = []
     latest_text = ""
-    after_end = False
-    empty_frames = 0
+    endpoint_reached = False
     start_time = time.time()
     last_speech_time = None
 
     try:
         while not _stop_event.is_set():
             now = time.time()
-            # 1. Check max overall duration
+            # 1. Safety bound for a stream that never goes quiet
             if now - start_time >= max_duration:
                 result_container["text"] = latest_text
                 _dispatch_event.set()
@@ -248,12 +274,17 @@ def ws_receiver(
                 _stop_event.set()
                 break
 
-            # 3. Check post-speech silence timeout (speech ended)
-            if last_speech_time is not None and (now - last_speech_time >= post_speech_timeout):
-                result_container["text"] = latest_text
-                _dispatch_event.set()
-                _stop_event.set()
-                break
+            # 3. The speaker has finished: no new words for long enough. A Soniox endpoint
+            # shortens the wait but never cuts off speech that continues after it.
+            if last_speech_time is not None:
+                quiet_limit = post_speech_timeout
+                if endpoint_reached:
+                    quiet_limit = min(post_speech_timeout, ENDPOINT_GRACE_SECONDS)
+                if now - last_speech_time >= quiet_limit:
+                    result_container["text"] = latest_text
+                    _dispatch_event.set()
+                    _stop_event.set()
+                    break
 
             try:
                 raw_msg = ws.recv(timeout=0.3)
@@ -274,22 +305,17 @@ def ws_receiver(
 
             text = render_tokens(final_tokens, non_final)
             clean_text = text.replace("<end>", "").strip()
-            if clean_text:
+            if clean_text and clean_text != latest_text:
                 latest_text = clean_text
                 last_speech_time = time.time()
+                # Live callback fires only for new words (speech is still in progress)
+                if _live_callback:
+                    _live_callback(clean_text)
 
-            # Update live callback if set (optional, for UI/Printing)
-            if _live_callback and clean_text:
-                _live_callback(clean_text)
+            # True only while the endpoint is the last thing heard
+            endpoint_reached = text.rstrip().endswith("<end>")
 
-            if "<end>" in text and not after_end:
-                after_end = True
-                empty_frames = 0
-
-            if after_end:
-                empty_frames = empty_frames + 1 if not tokens else 0
-
-            if (after_end and empty_frames >= 1) or msg.get("finished", False):
+            if msg.get("finished", False):
                 result_container["text"] = latest_text
                 _dispatch_event.set()
                 _stop_event.set()
@@ -306,7 +332,9 @@ def ws_receiver(
 # -----------------------
 # Blocking mic loop
 # -----------------------
-def mic_producer_loop(ws, device_index=None, audio_queue=None, max_duration: float = 16.0):
+def mic_producer_loop(
+    ws, device_index=None, audio_queue=None, max_duration: float = MAX_UTTERANCE_SECONDS + 1.0
+):
     start_time = time.time()
     if audio_queue is not None:
         try:

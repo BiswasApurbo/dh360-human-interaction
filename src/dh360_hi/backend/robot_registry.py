@@ -266,8 +266,12 @@ class RobotRegistry:
         cache_path = self._get_cache_path()
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(record.to_dict(), indent=2), encoding="utf-8")
-            cache_path.chmod(0o600)
+            # Write then rename, so a concurrent reader never sees a half-written file and
+            # falls back to default settings (including the default language).
+            temp_path = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
+            temp_path.write_text(json.dumps(record.to_dict(), indent=2), encoding="utf-8")
+            temp_path.chmod(0o600)
+            os.replace(temp_path, cache_path)
             self._cache_mtime = cache_path.stat().st_mtime
             logger.info("Saved authoritative robot config to offline cache at %s", cache_path)
         except Exception as exc:

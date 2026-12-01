@@ -82,6 +82,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_BANGLA_LETTERS = re.compile(r"[\u0980-\u09FF]")
+_LATIN_LETTERS = re.compile(r"[A-Za-z]")
+_BANGLA_RETRY_NOTE = (
+    "(উত্তরটি অবশ্যই বাংলা ভাষায় ও বাংলা লিপিতে দিন। নাম, সংক্ষিপ্ত রূপ ও প্রযুক্তিগত শব্দ যেমন আছে তেমন রাখা যাবে।)"
+)
+
+
+def _is_mostly_bangla(text: str) -> bool:
+    """True unless the text is predominantly Latin script. Names may stay in Latin."""
+    bangla = len(_BANGLA_LETTERS.findall(text))
+    latin = len(_LATIN_LETTERS.findall(text))
+    return latin == 0 or bangla >= 0.4 * (bangla + latin)
+
 
 class DialogueCoordinator:
     """Coordinates conversational dialogue sessions with DH360 runtime and lifecycle events."""
@@ -145,6 +158,10 @@ class DialogueCoordinator:
         # Held for the whole of a speak() call so two turns never play over each other.
         self._speech_lock = threading.Lock()
         self._speaking_turn_id: str = ""
+        # Whether that audio may contain personal information. Only such audio is cut
+        # off when face tracking changes; assumed private unless a turn says otherwise.
+        self._speaking_is_private: bool = True
+        self._instruction_language: str = default_language
         # Turn whose audio was stopped because a newer question arrived.
         self._superseded_turn_id: str = ""
         self._state_callbacks: list[Callable[[str, dict[str, Any]], None]] = []
@@ -157,6 +174,7 @@ class DialogueCoordinator:
         # Inactivity timer for transitioning LISTENING -> IDLE (default 10s)
         self._inactivity_timer: threading.Timer | None = None
         self._inactivity_lock = threading.Lock()
+        self._inactivity_generation = 0
 
         if self._shared_capture is not None:
             self._shared_capture.on_wake_word = self.on_wake_word_detected
@@ -164,20 +182,24 @@ class DialogueCoordinator:
         self._subscribe_events()
 
     def sync_robot_assignment(self, robot: Any) -> bool:
-        """Apply the robot's assigned knowledge mode to retrieval and the LLM persona."""
+        """Apply the robot's assigned knowledge mode and language to retrieval and persona."""
         apply = getattr(self._knowledge_service, "apply_robot_assignment", None)
-        if robot is None or not callable(apply) or apply(robot) is not True:
+        if robot is None or not callable(apply):
             return False
+        assignment_changed = apply(robot) is True
+        language: SupportedLanguage = "en" if getattr(robot, "language", None) == "en" else "bn"
+        if not assignment_changed and language == self._instruction_language:
+            return False
+        self._instruction_language = language
         update = getattr(self._llm_provider, "update_system_instruction", None)
         if callable(update):
             from dh360_hi.integrations.eliva.adapters import build_kbcon_system_instruction
 
-            language = getattr(robot, "language", None)
             update(
                 build_kbcon_system_instruction(
                     institution_type=self._knowledge_service.institution_type,
                     institution_name=self._knowledge_service.institution_name,
-                    target_language=language if language in VALID_LANGUAGES else "bn",
+                    target_language=language,
                     knowledge_mode_id=self._knowledge_service.active_mode_id,
                 )
             )
@@ -223,6 +245,18 @@ class DialogueCoordinator:
                     if playing is True:
                         return True
         return False
+
+    def _robot_language(self) -> SupportedLanguage:
+        """The language the robot is configured for right now."""
+        try:
+            from dh360_hi.backend.robot_registry import RobotRegistry
+
+            robot = RobotRegistry.get_instance().get_active_robot()
+            if robot is not None and robot.language in VALID_LANGUAGES:
+                return robot.language
+        except Exception:
+            logger.debug("DialogueCoordinator: robot language unavailable", exc_info=True)
+        return self._default_language
 
     @property
     def last_user_query(self) -> str:
@@ -346,9 +380,11 @@ class DialogueCoordinator:
         with self._inactivity_lock:
             if self._inactivity_timer is not None:
                 self._inactivity_timer.cancel()
+            self._inactivity_generation += 1
             self._inactivity_timer = threading.Timer(
                 self._inactivity_timeout_seconds,
                 self._on_inactivity_timeout,
+                args=(self._inactivity_generation,),
             )
             self._inactivity_timer.daemon = True
             self._inactivity_timer.start()
@@ -356,6 +392,7 @@ class DialogueCoordinator:
     def _cancel_inactivity_timer(self) -> None:
         """Cancel active inactivity timer."""
         with self._inactivity_lock:
+            self._inactivity_generation += 1
             if self._inactivity_timer is not None:
                 self._inactivity_timer.cancel()
                 self._inactivity_timer = None
@@ -374,12 +411,15 @@ class DialogueCoordinator:
         ).strip()
         return cleaned
 
-    def _on_inactivity_timeout(self) -> None:
+    def _on_inactivity_timeout(self, generation: int | None = None) -> None:
         """Invoked when inactivity timeout has elapsed in listening state without interaction."""
         with self._state_lock:
-            self._is_active_voice_session = False
+            if generation is not None and generation != self._inactivity_generation:
+                return  # Re-armed or cancelled while this callback was starting.
             if self._current_state != "listening":
+                # Processing or answering is not inactivity: the conversation stays open.
                 return
+            self._is_active_voice_session = False
             logger.info(
                 "DialogueCoordinator: %.1fs inactivity reached in LISTENING; returning to IDLE",
                 self._inactivity_timeout_seconds,
@@ -416,6 +456,15 @@ class DialogueCoordinator:
             self._arm_inactivity_timer()
 
         self._start_active_session_worker()
+
+    def _on_speech_progress(self, _partial_text: str) -> None:
+        """New words arrived: the user is speaking, so restart the inactivity countdown."""
+        with self._state_lock:
+            waiting_for_speech = (
+                self._is_active_voice_session and self._current_state == "listening"
+            )
+        if waiting_for_speech:
+            self._arm_inactivity_timer()
 
     def _start_active_session_worker(self) -> None:
         """Ensure active voice conversation loop is running in background."""
@@ -467,10 +516,14 @@ class DialogueCoordinator:
 
             # Listen for utterance from STT (blocks until endpoint detection or silence timeout)
             raw_text = ""
+            language = self._robot_language()
             if self._stt_provider is not None:
                 try:
                     raw_text = (
-                        self._stt_provider.listen_utterance(language_hint=self._default_language)
+                        self._stt_provider.listen_utterance(
+                            language_hint=language,
+                            on_partial_text=self._on_speech_progress,
+                        )
                         or ""
                     )
                 except Exception as exc:
@@ -503,14 +556,14 @@ class DialogueCoordinator:
 
             logger.info("DialogueCoordinator: captured voice prompt: '%s'", prompt)
 
-            # Reset inactivity timer on every detected user utterance
-            self._arm_inactivity_timer()
+            # The question is complete: no inactivity countdown while answering it
+            self._cancel_inactivity_timer()
 
             # Execute turn synchronously with blocking TTS
             try:
                 self.handle_turn(
                     user_text=prompt,
-                    language=self._default_language,
+                    language=language,
                     speak_response=True,
                     blocking_tts=True,
                 )
@@ -533,6 +586,18 @@ class DialogueCoordinator:
             time.sleep(0.1)
 
         logger.info("DialogueCoordinator: active voice session worker ended")
+        with self._session_worker_lock:
+            if self._session_worker_thread is threading.current_thread():
+                self._session_worker_thread = None
+        # A wake word may have arrived while this worker was on its way out.
+        with self._state_lock:
+            restart = (
+                self._is_active_voice_session
+                and not self._is_microphone_muted
+                and self._current_state == "listening"
+            )
+        if restart:
+            self._start_active_session_worker()
 
     def mute_microphone(self) -> bool:
         """Mute microphone input and update state."""
@@ -734,9 +799,8 @@ class DialogueCoordinator:
                     is_authorized=is_valid_auth,
                 )
 
-        if different_person and self._tts_provider is not None:
-            with contextlib.suppress(Exception):
-                self._tts_provider.interrupt()
+        if different_person:
+            self._abort_private_speech()
 
     def _on_person_lost_identity(self, event: PersonLostIdentityEvent) -> None:
         """Handle identity loss: immediately downgrade privilege and start grace period."""
@@ -749,10 +813,8 @@ class DialogueCoordinator:
             )
             self._session_state.on_identity_lost()
 
-        # Immediately abort active TTS playback on identity loss
-        if self._tts_provider is not None:
-            with contextlib.suppress(Exception):
-                self._tts_provider.interrupt()
+        # Immediately abort private TTS playback on identity loss
+        self._abort_private_speech()
 
     def _on_session_ended(self, event: SessionEndedEvent) -> None:
         """Handle session termination: purge history and reset session state."""
@@ -768,7 +830,14 @@ class DialogueCoordinator:
                 self._session_state.reset()
                 self._session_state = None
 
-        # Immediately abort active TTS playback on session termination
+        # Immediately abort private TTS playback on session termination
+        self._abort_private_speech()
+
+    def _abort_private_speech(self) -> None:
+        """Stop audio that may be private. A public answer is allowed to finish."""
+        with self._state_lock:
+            if self._speaking_turn_id and not self._speaking_is_private:
+                return
         if self._tts_provider is not None:
             with contextlib.suppress(Exception):
                 self._tts_provider.interrupt()
@@ -866,7 +935,6 @@ class DialogueCoordinator:
                 if any(
                     p in text_lower
                     for p in (
-                        "in english",
                         "answer in english",
                         "speak in english",
                         "reply in english",
@@ -880,8 +948,6 @@ class DialogueCoordinator:
                 elif any(
                     p in text_lower
                     for p in (
-                        "in bangla",
-                        "in bengali",
                         "answer in bangla",
                         "speak in bangla",
                         "please answer in bangla",
@@ -1032,6 +1098,7 @@ class DialogueCoordinator:
                 )
 
             turn_id, turn_seq = self._begin_turn(prompt_text)
+            self._cancel_inactivity_timer()
             self._set_state("thinking", turn_id=turn_id)
 
             # 2. Check fresh authorization snapshot and obtain isolated session history
@@ -1247,14 +1314,30 @@ class DialogueCoordinator:
                         response_text = get_fallback_message("llm_error", target_lang)
                         error_code = "LLM_ERROR"
 
+            if (
+                target_lang == "bn"
+                and error_code is None
+                and direct_response is None
+                and self._llm_provider is not None
+                and not is_mock_llm
+                and not is_test_double
+                and not _is_mostly_bangla(response_text)
+            ):
+                response_text, error_code = self._regenerate_in_bangla(
+                    response_text, prompt_text, knowledge_context, history_snapshot
+                )
+
             # 5. Revalidate after LLM generation before TTS / committing (Fix F-01 & Fix F-02)
+            # A public turn (nobody identified, no private context) cannot leak anything when
+            # face tracking starts, ends or changes, so its answer is still delivered.
+            is_private_turn = was_privileged or originating_person_id is not None
             with self._state_lock:
                 # Check 1: Did the session terminate or get replaced?
                 session_alive = (
                     self._session_state is not None
                     and self._session_state.session_id == originating_session_id
                 )
-                if not session_alive:
+                if not session_alive and is_private_turn:
                     logger.warning(
                         "DialogueCoordinator: session %s ended or replaced during turn execution",
                         originating_session_id,
@@ -1271,8 +1354,11 @@ class DialogueCoordinator:
                     )
 
                 # Check 2: Did the identified subject change during generation?
-                person_unchanged = self._session_state.person_id == originating_person_id
-                if not person_unchanged:
+                person_unchanged = (
+                    self._session_state is not None
+                    and self._session_state.person_id == originating_person_id
+                )
+                if is_private_turn and not person_unchanged:
                     logger.warning(
                         "DialogueCoordinator: subject changed from %s to %s during turn execution",
                         originating_person_id,
@@ -1363,6 +1449,7 @@ class DialogueCoordinator:
                     if not self._is_turn_interrupted(turn_seq):
                         with self._state_lock:
                             self._speaking_turn_id = turn_id
+                            self._speaking_is_private = is_private_turn
                         self._update_turn(turn_id, "speaking")
                         self._set_state("answering", turn_id=turn_id)
                         if self._stt_provider is not None:
@@ -1391,6 +1478,7 @@ class DialogueCoordinator:
                             if blocking_tts:
                                 with self._state_lock:
                                     self._speaking_turn_id = ""
+                                    self._speaking_is_private = True
                             if self._shared_capture is not None and hasattr(
                                 self._shared_capture, "resume_after_playback"
                             ):
@@ -1439,6 +1527,35 @@ class DialogueCoordinator:
                 self._arm_inactivity_timer()
 
             return model_turn
+
+    def _regenerate_in_bangla(
+        self,
+        first_reply: str,
+        prompt: str,
+        knowledge_context: str,
+        history: list[DialogueTurn],
+    ) -> tuple[str, str | None]:
+        """Ask once more when a Bangla robot's model replied mainly in another language.
+
+        Returns the reply to use and an error code if no Bangla reply could be obtained.
+        """
+        logger.warning("DialogueCoordinator: reply was not in Bangla; regenerating once")
+        provider = self._llm_provider
+        assert provider is not None
+        try:
+            retry = provider.generate_response(
+                prompt=f"{prompt}\n\n{_BANGLA_RETRY_NOTE}",
+                filtered_context=knowledge_context,
+                language="bn",
+                session_history=history,
+            )
+        except Exception as exc:
+            logger.warning("DialogueCoordinator: Bangla retry failed: %s", type(exc).__name__)
+            retry = ""
+        best = max((retry or "", first_reply), key=lambda t: len(_BANGLA_LETTERS.findall(t)))
+        if _BANGLA_LETTERS.search(best):
+            return best, None
+        return get_fallback_message("llm_error", "bn"), "LANGUAGE_MISMATCH"
 
     async def handle_turn_async(
         self,
@@ -1513,7 +1630,6 @@ class DialogueCoordinator:
                 if any(
                     p in text_lower
                     for p in (
-                        "in english",
                         "answer in english",
                         "speak in english",
                         "reply in english",
@@ -1527,8 +1643,6 @@ class DialogueCoordinator:
                 elif any(
                     p in text_lower
                     for p in (
-                        "in bangla",
-                        "in bengali",
                         "answer in bangla",
                         "speak in bangla",
                         "please answer in bangla",
@@ -1943,6 +2057,7 @@ class DialogueCoordinator:
                 interrupted = turn_seq <= self._interrupted_through_seq
                 if not stale and not interrupted:
                     self._speaking_turn_id = turn_id
+                    self._speaking_is_private = True
             if stale:
                 return
             if interrupted:
