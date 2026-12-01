@@ -6,6 +6,7 @@ import { useRole } from "@/features/auth/use-role";
 import type {
   ConsentAuditRecord,
   CreatePersonInput,
+  PersonDetails,
   PersonProfile,
   UpdatePersonInput,
 } from "./types";
@@ -118,8 +119,47 @@ export function usePeople(robotId?: string) {
       }
 
       const created: PersonProfile = await res.json();
-      setPeople((prev) => [created, ...prev]);
+      // A pending registration joins the list only after face capture succeeds.
+      if (!input.face_registration) {
+        setPeople((prev) => [created, ...prev]);
+      }
       return created;
+    },
+    [getHeaders]
+  );
+
+  // Returns false when the backend kept the person because registration had completed.
+  const abandonRegistration = useCallback(
+    async (personId: string): Promise<boolean> => {
+      const headers = await getHeaders();
+      const res = await fetch(`/api/dh360/persons/${personId}/registration`, {
+        method: "DELETE",
+        headers,
+        keepalive: true,
+      });
+      if (res.status === 409) return false;
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`Failed to discard registration (status ${res.status})`);
+      }
+      return true;
+    },
+    [getHeaders]
+  );
+
+  const getPersonDetails = useCallback(
+    async (personId: string): Promise<PersonDetails> => {
+      const headers = await getHeaders();
+      const res = await fetch(`/api/dh360/persons/${personId}/details`, {
+        headers,
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(
+          errData?.detail || errData?.message || `Failed to load profile (status ${res.status})`
+        );
+      }
+      return (await res.json()) as PersonDetails;
     },
     [getHeaders]
   );
@@ -256,6 +296,8 @@ export function usePeople(robotId?: string) {
     error,
     refresh: () => loadData(true),
     createPerson,
+    abandonRegistration,
+    getPersonDetails,
     updatePerson,
     updateConsent,
     getConsentHistory,

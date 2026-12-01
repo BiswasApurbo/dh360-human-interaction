@@ -31,7 +31,12 @@ import {
   type KnowledgeMode,
   type ModeItem,
 } from "./use-knowledge-modes";
-import { findActiveMode, getModeCardState, isModeCompatible } from "./mode-assignment";
+import {
+  findActiveMode,
+  getModeCardState,
+  isModeCompatible,
+  robotCategoryForMode,
+} from "./mode-assignment";
 
 type TabFilter = "all" | "university" | "hospital" | "custom";
 
@@ -140,12 +145,8 @@ export function KnowledgeBasePageContent() {
     setActionError(null);
     setActionSuccess(null);
     try {
-      if (!isModeCompatible(selectedRobot.category, mode.category)) {
-        const allowed = selectedRobot.category === "healthcare" ? "Healthcare" : "University";
-        throw new Error(
-          `Incompatible mode: Robot "${selectedRobot.name || selectedRobot.id}" can only be assigned ${allowed} knowledge modes.`
-        );
-      }
+      const category = robotCategoryForMode(mode.category);
+      const categoryChanged = !isModeCompatible(selectedRobot.category, mode.category);
 
       const token = await auth.currentUser?.getIdToken();
       const res = await fetch("/api/admin/robots", {
@@ -157,6 +158,7 @@ export function KnowledgeBasePageContent() {
         body: JSON.stringify({
           robotId: selectedRobot.id,
           knowledgeModeId: mode.mode_id,
+          category,
         }),
       });
 
@@ -166,7 +168,10 @@ export function KnowledgeBasePageContent() {
       }
 
       setActionSuccess(
-        `Successfully activated "${mode.name}" (${mode.short_name}) for robot "${selectedRobot.name || selectedRobot.id}" (${selectedRobot.id}).`
+        `Successfully activated "${mode.name}" (${mode.short_name}) for robot "${selectedRobot.name || selectedRobot.id}" (${selectedRobot.id}).` +
+          (categoryChanged
+            ? ` Robot category changed to ${category === "healthcare" ? "Healthcare" : "Institution"}.`
+            : "")
       );
       setTimeout(() => setActionSuccess(null), 5000);
     } catch (err) {
@@ -705,18 +710,18 @@ export function KnowledgeBasePageContent() {
                         <CheckCircle2 className="size-3.5 text-emerald-600" />
                         Active Mode
                       </span>
-                    ) : cardState === "incompatible" ? (
-                      <span
-                        className="inline-flex items-center text-[11px] font-semibold text-slate-400 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200"
-                        title={`Incompatible with ${selectedRobot?.category} robot`}
-                      >
-                        Incompatible
-                      </span>
                     ) : cardState === "no-robot" ? null : (
                       <button
                         type="button"
                         onClick={() => handleActivate(mode)}
                         disabled={activatingId !== null}
+                        title={
+                          cardState === "switch"
+                            ? `Also changes this robot's category to ${
+                                mode.category === "hospital" ? "Healthcare" : "Institution"
+                              }`
+                            : undefined
+                        }
                         className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-sky-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition hover:from-sky-600 hover:to-sky-700 disabled:opacity-60"
                       >
                         {isActivating ? (
@@ -727,7 +732,11 @@ export function KnowledgeBasePageContent() {
                         ) : (
                           <>
                             <Radio className="size-3.5" />
-                            {cardState === "change" ? "Change Mode" : "Activate Mode"}
+                            {cardState === "change"
+                              ? "Change Mode"
+                              : cardState === "switch"
+                                ? "Switch & Activate"
+                                : "Activate Mode"}
                           </>
                         )}
                       </button>

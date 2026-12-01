@@ -190,6 +190,7 @@ class BasePersonService(ABC):
         working_hours: str | None = None,
         profile_description: str | None = None,
         qa_pairs: list[QAPair | dict[str, str]] | None = None,
+        robot_id: str | None = None,
     ) -> PersonProfile:
         """Update an existing person profile."""
 
@@ -452,6 +453,7 @@ class PersonService(BasePersonService):
         working_hours: str | None = None,
         profile_description: str | None = None,
         qa_pairs: list[QAPair | dict[str, str]] | None = None,
+        robot_id: str | None = None,
     ) -> PersonProfile:
         """Update an existing person profile."""
         existing = self._repo.get_person(person_id)
@@ -466,9 +468,13 @@ class PersonService(BasePersonService):
             msg = "display_name cannot be empty or whitespace"
             raise ValidationError(msg)
 
+        # None keeps the stored value; an empty string clears an optional field.
         new_preferred_name = (
-            preferred_name.strip() if preferred_name is not None else existing.preferred_name
+            (preferred_name.strip() or None)
+            if preferred_name is not None
+            else existing.preferred_name
         )
+        new_robot_id = (robot_id.strip() or None) if robot_id is not None else existing.robot_id
         new_status = (
             (PersonStatus(status) if isinstance(status, str) else status)
             if status is not None
@@ -526,7 +532,7 @@ class PersonService(BasePersonService):
             profile_description=new_profile_desc,
             ai_qa_pairs_json=new_qa_json,
             tenant_id=existing.tenant_id,
-            robot_id=existing.robot_id,
+            robot_id=new_robot_id,
             created_at=existing.created_at,
             updated_at=now_str,
         )

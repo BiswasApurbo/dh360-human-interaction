@@ -341,7 +341,7 @@ class SQLitePersonRepository(BasePersonRepository):
             profile_description = ?,
             ai_qa_pairs = ?,
             tenant_id = COALESCE(?, tenant_id),
-            robot_id = COALESCE(?, robot_id),
+            robot_id = ?,
             updated_at = ?
         WHERE person_id = ?;
         """

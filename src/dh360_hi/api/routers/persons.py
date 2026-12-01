@@ -52,6 +52,8 @@ class PersonCreateRequest(BaseModel):
     qa_pairs: list[QAPairRequest] | None = None
     tenant_id: StrictStr | None = None
     robot_id: StrictStr | None = None
+    face_registration: bool = False
+    consent_confirmed: bool = False
 
 
 class PersonUpdateRequest(BaseModel):
@@ -60,7 +62,7 @@ class PersonUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     display_name: StrictStr | None = Field(default=None, min_length=1)
-    preferred_name: StrictStr | None = Field(default=None, min_length=1)
+    preferred_name: StrictStr | None = None
     status: PersonStatus | None = None
     consent_status: ConsentStatus | None = None
     role: StrictStr | None = None
@@ -136,9 +138,25 @@ def get_person(
 def create_person(
     payload: PersonCreateRequest,
     request: Request,
-    _operator: OperatorPrincipal = _person_create,
+    operator: OperatorPrincipal = _person_create,
 ) -> dict[str, Any]:
-    """Create a profile with active status and pending consent by default."""
+    """Create a profile with active status and pending consent by default.
+
+    With face_registration, consent is confirmed and audited here, and the profile stays
+    hidden until face enrollment commits.
+    """
+    if payload.face_registration:
+        if OperatorScope.CONSENT_MANAGE not in operator.scopes:
+            raise OperatorSecurityError(
+                403,
+                "INSUFFICIENT_SCOPE",
+                "The operator credential does not grant the required scope",
+            )
+        if not payload.consent_confirmed:
+            raise ValidationAppError(
+                "Biometric consent must be confirmed before face registration",
+                field="consent_confirmed",
+            )
     tenant_id = request.headers.get("X-Tenant-ID") or payload.tenant_id
     robot_id = request.headers.get("X-Robot-ID") or payload.robot_id
 
@@ -160,7 +178,55 @@ def create_person(
         tenant_id=tenant_id,
         robot_id=robot_id,
     )
-    return _get_service(request).create_person(command).to_dict()
+    service = _get_service(request)
+    if not payload.face_registration:
+        return service.create_person(command).to_dict()
+    return service.register_person(
+        command,
+        changed_by_uid=request.headers.get("X-User-ID") or "operator",
+        changed_by_name=request.headers.get("X-User-Name") or request.headers.get("X-User-Email"),
+    ).to_dict()
+
+
+@router.delete("/{person_id}/registration", status_code=status.HTTP_204_NO_CONTENT)
+def abandon_registration(
+    person_id: str,
+    request: Request,
+    _operator: OperatorPrincipal = _person_create,
+) -> Response:
+    """Discard an unfinished registration. Completed profiles are refused."""
+    service = _get_service(request)
+    existing = service.get_person(person_id)
+    if existing is None:
+        raise EntityNotFoundError("person", person_id)
+
+    tenant_id = request.headers.get("X-Tenant-ID")
+    if tenant_id and existing.tenant_id != tenant_id:
+        raise EntityNotFoundError("person", person_id)
+
+    try:
+        service.abandon_registration(person_id)
+    except PersonNotFoundError as exc:
+        raise EntityNotFoundError("person", person_id) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{person_id}/details")
+def get_person_details(
+    person_id: str,
+    request: Request,
+    _operator: OperatorPrincipal = _person_update,
+) -> dict[str, Any]:
+    """Return every editable profile field to a caller allowed to edit the profile."""
+    details = _get_service(request).get_person_details(person_id)
+    if details is None:
+        raise EntityNotFoundError("person", person_id)
+
+    tenant_id = request.headers.get("X-Tenant-ID")
+    if tenant_id and details.get("tenant_id") != tenant_id:
+        raise EntityNotFoundError("person", person_id)
+
+    return details
 
 
 @router.patch("/{person_id}")
@@ -204,7 +270,8 @@ def update_person(
             "display_name cannot be empty or whitespace",
             field="display_name",
         )
-    if payload.preferred_name is not None and not payload.preferred_name.strip():
+    # An empty string clears the preferred name; whitespace-only input is a mistake.
+    if payload.preferred_name and not payload.preferred_name.strip():
         raise ValidationAppError(
             "preferred_name cannot be empty or whitespace",
             field="preferred_name",

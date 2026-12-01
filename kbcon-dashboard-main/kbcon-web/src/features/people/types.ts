@@ -43,7 +43,13 @@ export interface PersonContext {
   qa_pairs: QAPair[];
 }
 
+/** A profile with every editable field. */
+export type PersonDetails = PersonProfile & PersonContext;
+
 export interface CreatePersonInput {
+  /** Single-step registration: the person is saved only once face capture succeeds. */
+  face_registration?: boolean;
+  consent_confirmed?: boolean;
   display_name: string;
   preferred_name?: string | null;
   tenant_id?: string | null;

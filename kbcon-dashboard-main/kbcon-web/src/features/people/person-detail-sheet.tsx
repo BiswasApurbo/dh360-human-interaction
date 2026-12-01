@@ -12,10 +12,13 @@ import {
   Edit2,
   History,
   Loader2,
+  Plus,
   Save,
+  ScanFace,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   User,
   X,
   XCircle,
@@ -54,10 +57,11 @@ import { Textarea } from "@/components/ui/textarea";
 import type {
   ConsentAuditRecord,
   ConsentStatus,
+  PersonDetails,
   PersonProfile,
-  PersonStatus,
   UpdatePersonInput,
 } from "./types";
+import { buildProfileUpdate, toProfileForm, type ProfileForm } from "./profile-form";
 
 interface PersonDetailSheetProps {
   person: PersonProfile | null;
@@ -70,14 +74,30 @@ interface PersonDetailSheetProps {
     notes?: string
   ) => Promise<{ person: PersonProfile; audit: ConsentAuditRecord }>;
   onGetConsentHistory: (personId: string) => Promise<ConsentAuditRecord[]>;
+  onGetDetails: (personId: string) => Promise<PersonDetails>;
+  onRequestReplaceFace: (person: PersonProfile) => void;
+  robots?: Array<{ id: string; name: string }>;
 }
+
+const TEXT_FIELDS = [
+  { key: "role", label: "role", maxLength: 200 },
+  { key: "department", label: "department", maxLength: 200 },
+  { key: "office_room", label: "officeRoom", maxLength: 100 },
+  { key: "working_hours", label: "workingHours", maxLength: 200 },
+] as const;
 
 function PersonDetailContent({
   person,
+  onGetDetails,
+  onRequestReplaceFace,
+  robots,
   onUpdate,
   onUpdateConsent,
   onGetConsentHistory,
 }: {
+  onGetDetails: (personId: string) => Promise<PersonDetails>;
+  onRequestReplaceFace: (person: PersonProfile) => void;
+  robots: Array<{ id: string; name: string }>;
   person: PersonProfile;
   onUpdate: (personId: string, data: UpdatePersonInput) => Promise<PersonProfile>;
   onUpdateConsent: (
@@ -92,9 +112,9 @@ function PersonDetailContent({
   // Profile metadata editing
   const [profile, setProfile] = useState<PersonProfile>(person);
   const [isEditing, setIsEditing] = useState(false);
-  const [displayName, setDisplayName] = useState(person.display_name || "");
-  const [preferredName, setPreferredName] = useState(person.preferred_name || "");
-  const [status] = useState<PersonStatus>((person.status as PersonStatus) || "active");
+  const [details, setDetails] = useState<PersonDetails | null>(null);
+  const [form, setForm] = useState<ProfileForm | null>(null);
+  const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -134,35 +154,77 @@ function PersonDetailContent({
     };
   }, [person.person_id, onGetConsentHistory]);
 
+  // Load every editable field; editing stays disabled until they are known.
+  useEffect(() => {
+    let active = true;
+    onGetDetails(person.person_id)
+      .then((loaded) => {
+        if (!active) return;
+        setDetails(loaded);
+        setProfile(loaded);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "Failed to load profile details");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [person.person_id, onGetDetails]);
+
+  const updateForm = (changes: Partial<ProfileForm>) =>
+    setForm((current) => (current ? { ...current, ...changes } : current));
+
+  const handleStartEdit = () => {
+    if (!details) return;
+    setForm(toProfileForm(details));
+    setSaved(false);
+    setError(null);
+    setIsEditing(true);
+  };
+
   const handleCancelEdit = () => {
-    setDisplayName(profile.display_name || "");
-    setPreferredName(profile.preferred_name || "");
+    setForm(null);
     setError(null);
     setIsEditing(false);
   };
 
   const handleSave = async () => {
-    if (!displayName.trim()) {
-      setError("Display name cannot be empty.");
+    if (!form || !details) return;
+    // NOTE: Profile editing must NOT silently mutate consent status.
+    // Consent is managed strictly through dedicated auditable consent controls.
+    const result = buildProfileUpdate(details, form);
+    if (result.problem) {
+      setError(t(result.problem));
+      return;
+    }
+    if (!result.changes) {
+      handleCancelEdit();
       return;
     }
 
     setSaving(true);
     setError(null);
     try {
-      // NOTE: Profile editing must NOT silently mutate consent status.
-      // Consent is managed strictly through dedicated auditable consent controls.
-      const updateData: UpdatePersonInput = {
-        display_name: displayName.trim(),
-        preferred_name: preferredName.trim() || null,
-        status,
-      };
-
-      const updated = await onUpdate(profile.person_id, updateData);
+      const updated = await onUpdate(profile.person_id, result.changes);
       setProfile(updated);
+      setForm(null);
       setIsEditing(false);
+      setSaved(true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to update profile");
+      setSaving(false);
+      return;
+    }
+    try {
+      // Show exactly what the backend stored.
+      const fresh = await onGetDetails(profile.person_id);
+      setDetails(fresh);
+      setProfile(fresh);
+    } catch {
+      setDetails(null);
+      setError(t("refreshFailed"));
     } finally {
       setSaving(false);
     }
@@ -249,15 +311,29 @@ function PersonDetailContent({
         </SheetDescription>
         <div className="flex flex-wrap items-center gap-2 pt-1.5">
           {!isEditing ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsEditing(true)}
-              className="h-8 gap-1.5 text-xs border-sky-200 text-sky-800 hover:bg-sky-50"
-            >
-              <Edit2 className="size-3.5" />
-              Edit Profile
-            </Button>
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleStartEdit}
+                disabled={!details || saving}
+                className="h-8 gap-1.5 text-xs border-sky-200 text-sky-800 hover:bg-sky-50"
+              >
+                <Edit2 className="size-3.5" />
+                {t("editProfile")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onRequestReplaceFace(profile)}
+                disabled={profile.consent_status !== "granted" || profile.status !== "active"}
+                title={profile.consent_status !== "granted" ? t("grantConsentFirst") : t("replaceFaceHint")}
+                className="h-8 gap-1.5 text-xs border-sky-200 text-sky-800 hover:bg-sky-50"
+              >
+                <ScanFace className="size-3.5" />
+                {t("replaceFace")}
+              </Button>
+            </>
           ) : (
             <>
               <Button
@@ -294,6 +370,12 @@ function PersonDetailContent({
         </div>
       )}
 
+      {saved && !error && (
+        <div role="status" className="mx-4 mb-4 rounded-md border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-700 sm:mx-5">
+          {t("profileSaved")}
+        </div>
+      )}
+
       <div className="space-y-5 px-4 pb-8 text-sm sm:px-5">
         {/* Status Badges */}
         <div className="flex flex-wrap items-center gap-2">
@@ -314,41 +396,162 @@ function PersonDetailContent({
 
         <Separator />
 
-        {/* Profile Basic Info */}
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label className="text-xs text-muted-foreground">{t("name")}</Label>
-            {isEditing ? (
+        {/* Profile fields */}
+        {isEditing && form ? (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-display_name" className="text-xs text-muted-foreground">
+                {t("name")} *
+              </Label>
               <Input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
+                id="edit-display_name"
+                value={form.display_name}
+                onChange={(e) => updateForm({ display_name: e.target.value })}
                 className="h-9"
+                required
               />
-            ) : (
-              <div className="font-medium text-slate-800 wrap-anywhere">
-                {profile.display_name}
-              </div>
-            )}
-          </div>
+            </div>
 
-          <div className="space-y-1.5">
-            <Label className="text-xs text-muted-foreground">
-              {t("preferredName")}
-            </Label>
-            {isEditing ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-preferred_name" className="text-xs text-muted-foreground">
+                {t("preferredName")}
+              </Label>
               <Input
-                value={preferredName}
-                onChange={(e) => setPreferredName(e.target.value)}
-                placeholder="None"
+                id="edit-preferred_name"
+                value={form.preferred_name}
+                onChange={(e) => updateForm({ preferred_name: e.target.value })}
                 className="h-9"
               />
-            ) : (
-              <div className="text-slate-700 wrap-anywhere">
-                {profile.preferred_name || "—"}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-robot_id" className="text-xs text-muted-foreground">
+                {t("associatedRobot")}
+              </Label>
+              <select
+                id="edit-robot_id"
+                value={form.robot_id}
+                onChange={(e) => updateForm({ robot_id: e.target.value })}
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+              >
+                <option value="">{t("allRobots")}</option>
+                {form.robot_id && !robots.some((r) => r.id === form.robot_id) && (
+                  <option value={form.robot_id}>{form.robot_id}</option>
+                )}
+                {robots.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {TEXT_FIELDS.map((field) => (
+              <div key={field.key} className="space-y-1.5">
+                <Label htmlFor={`edit-${field.key}`} className="text-xs text-muted-foreground">
+                  {t(field.label)}
+                </Label>
+                <Input
+                  id={`edit-${field.key}`}
+                  value={form[field.key]}
+                  maxLength={field.maxLength}
+                  onChange={(e) => updateForm({ [field.key]: e.target.value })}
+                  className="h-9"
+                />
               </div>
-            )}
+            ))}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-profile_description" className="text-xs text-muted-foreground">
+                {t("profileDescription")}
+              </Label>
+              <Textarea
+                id="edit-profile_description"
+                value={form.profile_description}
+                maxLength={2000}
+                onChange={(e) => updateForm({ profile_description: e.target.value })}
+                rows={3}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs text-muted-foreground">{t("qaPairs")}</Label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => updateForm({ qa_pairs: [...form.qa_pairs, { question: "", answer: "" }] })}
+                  disabled={form.qa_pairs.length >= 20}
+                  className="h-8 gap-1 text-xs"
+                >
+                  <Plus className="size-3.5" />
+                  {t("addQa")}
+                </Button>
+              </div>
+              {form.qa_pairs.map((qa, index) => (
+                <div key={index} className="flex items-start gap-2 rounded-lg border bg-slate-50/50 p-2.5">
+                  <div className="min-w-0 flex-1 space-y-2">
+                    {(["question", "answer"] as const).map((part) => (
+                      <Input
+                        key={part}
+                        aria-label={`${t(part)} ${index + 1}`}
+                        placeholder={t(part)}
+                        value={qa[part]}
+                        onChange={(e) =>
+                          updateForm({
+                            qa_pairs: form.qa_pairs.map((item, i) =>
+                              i === index ? { ...item, [part]: e.target.value } : item
+                            ),
+                          })
+                        }
+                        className="h-8 text-xs"
+                      />
+                    ))}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`${t("delete")} ${index + 1}`}
+                    onClick={() => updateForm({ qa_pairs: form.qa_pairs.filter((_, i) => i !== index) })}
+                    className="size-8 shrink-0 text-red-500 hover:text-red-700"
+                  >
+                    <Trash2 className="size-4" />
+                  </Button>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        ) : (
+          <dl className="space-y-3">
+            {[
+              [t("name"), profile.display_name],
+              [t("preferredName"), profile.preferred_name],
+              [
+                t("associatedRobot"),
+                profile.robot_id
+                  ? (robots.find((r) => r.id === profile.robot_id)?.name ?? profile.robot_id)
+                  : t("allRobots"),
+              ],
+              ...(details
+                ? [
+                    ...TEXT_FIELDS.map((field) => [t(field.label), details[field.key]]),
+                    [t("profileDescription"), details.profile_description],
+                    [
+                      t("qaPairs"),
+                      details.qa_pairs.map((qa) => `${qa.question} — ${qa.answer}`).join("\n"),
+                    ],
+                  ]
+                : []),
+            ].map(([label, value]) => (
+              <div key={label} className="space-y-1">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="whitespace-pre-line text-slate-800 wrap-anywhere">{value || "—"}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
 
         <Separator />
 
@@ -663,6 +866,9 @@ export function PersonDetailSheet({
   onUpdate,
   onUpdateConsent,
   onGetConsentHistory,
+  onGetDetails,
+  onRequestReplaceFace,
+  robots = [],
 }: PersonDetailSheetProps) {
   if (!person) return null;
 
@@ -676,6 +882,9 @@ export function PersonDetailSheet({
           onUpdate={onUpdate}
           onUpdateConsent={onUpdateConsent}
           onGetConsentHistory={onGetConsentHistory}
+          onGetDetails={onGetDetails}
+          onRequestReplaceFace={onRequestReplaceFace}
+          robots={robots}
         />
       </SheetContent>
     </Sheet>

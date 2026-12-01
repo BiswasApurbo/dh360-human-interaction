@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
@@ -31,6 +33,7 @@ from dh360_hi.backend.exceptions import (
     ValidationError as BackendValidationError,
 )
 from dh360_hi.backend.gallery_loader import load_gallery_from_repository
+from dh360_hi.backend.models import ConsentStatus
 from dh360_hi.contracts.dto import (
     CreatePersonCommand,
     EnrollmentProgressDTO,
@@ -64,7 +67,6 @@ from dh360_hi.vision.frame import Frame, FrameSource
 if TYPE_CHECKING:
     from dh360_hi.backend.database import DatabaseManager
     from dh360_hi.backend.models import (
-        ConsentStatus,
         PersonStatus,
         SessionQueryFilter,
     )
@@ -81,6 +83,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseEvent)
+
+
+# Marks a person whose single-step registration is still waiting for face enrollment.
+REGISTRATION_PENDING_NOTE = "dh360:registration-pending"
+STALE_REGISTRATION_AGE = timedelta(minutes=10)
+
+
+def _is_pending_registration(person: Any) -> bool:
+    return person.notes == REGISTRATION_PENDING_NOTE and person.embedding_count == 0
 
 
 class HumanInteractionService:
@@ -297,6 +308,7 @@ class HumanInteractionService:
             )
         else:
             people = self._person_service.list_people(status=status)
+        people = [p for p in people if not _is_pending_registration(p)]
         if consent_status is not None:
             c_val = (
                 consent_status.value if hasattr(consent_status, "value") else str(consent_status)
@@ -344,6 +356,133 @@ class HumanInteractionService:
         )
         return PersonProfileDTO.from_profile(profile)
 
+    def register_person(
+        self,
+        command: CreatePersonCommand,
+        changed_by_uid: str,
+        changed_by_name: str | None = None,
+    ) -> PersonProfileDTO:
+        """Begin a single-step registration for a person who has given biometric consent.
+
+        The record stays hidden from listings until face enrollment commits. Callers
+        must abandon it with abandon_registration() if enrollment does not succeed.
+
+        Args:
+            command: Validated CreatePersonCommand payload.
+            changed_by_uid: Operator who confirmed the person's consent.
+            changed_by_name: Optional operator display name for the audit entry.
+
+        Returns:
+            The pending PersonProfileDTO with consent granted.
+
+        Raises:
+            ServiceUnavailableError: If face enrollment is not configured.
+        """
+        if self._enrollment_controller is None:
+            msg = "FaceEnrollmentController is not configured"
+            raise ServiceUnavailableError("enrollment", msg)
+
+        self._discard_stale_registrations(command.tenant_id)
+        pending = self.create_person(
+            replace(
+                command,
+                consent_status=ConsentStatus.PENDING,
+                notes=REGISTRATION_PENDING_NOTE,
+            )
+        )
+        try:
+            profile, _audit = self.update_person_consent(
+                person_id=pending.person_id,
+                new_status=ConsentStatus.GRANTED,
+                changed_by_uid=changed_by_uid,
+                changed_by_name=changed_by_name,
+                notes="Biometric consent confirmed during registration",
+                tenant_id=command.tenant_id,
+            )
+        except Exception:
+            self.delete_person(pending.person_id)
+            raise
+        return profile
+
+    def abandon_registration(self, person_id: str) -> None:
+        """Remove an unfinished registration. Completed profiles are never removed.
+
+        Args:
+            person_id: UUID of the pending person.
+
+        Raises:
+            PersonNotFoundError: If the person does not exist.
+            ConflictAppError: If the person is not an unfinished registration.
+        """
+        with self._lock:
+            # The lock waits out any commit in progress, so the check below is current.
+            self._require_pending_registration(person_id)
+            if self._enrolling_person_id() == person_id:
+                self.cancel_enrollment(reason="Registration abandoned")
+        self.delete_person(person_id)
+
+    def _require_pending_registration(self, person_id: str) -> None:
+        profile = self._person_service.get_person(person_id)
+        if profile is None:
+            raise PersonNotFoundError(f"Person '{person_id}' not found")
+        if not _is_pending_registration(profile):
+            raise ConflictAppError("This person is not an unfinished registration")
+
+    def _enrolling_person_id(self) -> str | None:
+        controller = self._enrollment_controller
+        if controller is None or not controller.is_active:
+            return None
+        progress = controller.current_progress
+        return progress.person_id if progress is not None else None
+
+    def _discard_stale_registrations(self, tenant_id: str | None) -> None:
+        """Clean up registrations left behind by a closed browser or restarted backend."""
+        cutoff = datetime.now(UTC) - STALE_REGISTRATION_AGE
+        with self._lock:
+            people = self._person_service.list_people(tenant_id=tenant_id)
+            enrolling = self._enrolling_person_id()
+        for person in people:
+            if (
+                person.tenant_id != tenant_id
+                or person.person_id == enrolling
+                or not _is_pending_registration(person)
+            ):
+                continue
+            try:
+                created = datetime.fromisoformat(person.created_at.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if created < cutoff:
+                self.delete_person(person.person_id)
+
+    def _complete_registration(self, person_id: str) -> None:
+        """Clear the pending marker after face enrollment has been persisted."""
+        profile = self._person_service.get_person(person_id)
+        if profile is not None and profile.notes == REGISTRATION_PENDING_NOTE:
+            self._person_service.update_person(person_id=person_id, notes="")
+
+    def get_person_details(self, person_id: str) -> dict[str, Any] | None:
+        """Return the profile with every editable field, for authorized editors."""
+        with self._lock:
+            record = self._person_service.get_person_record(person_id)
+            profile = self._person_service.get_person(person_id)
+            context = self._person_service.get_person_context(person_id)
+        if record is None or profile is None:
+            return None
+        details = PersonProfileDTO.from_profile(profile).to_dict()
+        details.update(
+            role=record.role,
+            department=record.department,
+            office_room=record.office_room,
+            working_hours=record.working_hours,
+            profile_description=record.profile_description,
+            qa_pairs=[
+                {"question": qa.question, "answer": qa.answer}
+                for qa in (context.qa_pairs if context else [])
+            ],
+        )
+        return details
+
     def update_person(self, person_id: str, command: UpdatePersonCommand) -> PersonProfileDTO:
         """Update an existing person profile.
 
@@ -378,6 +517,7 @@ class HumanInteractionService:
                         office_room=command.office_room,
                         working_hours=command.working_hours,
                         profile_description=command.profile_description,
+                        robot_id=command.robot_id,
                         qa_pairs=(
                             [q.to_dict() if hasattr(q, "to_dict") else q for q in command.qa_pairs]
                             if command.qa_pairs is not None
@@ -867,6 +1007,7 @@ class HumanInteractionService:
                     return EnrollmentResultDTO.from_result(res)
 
                 mutation_started = True
+                self._complete_registration(res.person_id)
                 self._synchronize_person_mutation(res.person_id, deleted=False)
                 self._release_enrollment_capture()
                 return EnrollmentResultDTO.from_result(res)

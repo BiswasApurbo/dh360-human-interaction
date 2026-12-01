@@ -23,6 +23,8 @@ const document = {
   getElementById: (id) => (elements[id] ||= element()),
   createElement: element,
 };
+const timers = [];
+const frames = [];
 let source = null;
 class EventSource {
   constructor() {
@@ -34,8 +36,15 @@ const context = {
   document,
   EventSource,
   console,
-  setTimeout: () => 0,
-  clearTimeout: () => {},
+  window: { addEventListener() {} },
+  setTimeout: (fn, ms) => timers.push({ fn, ms }),
+  clearTimeout: (id) => {
+    if (id) timers[id - 1] = null;
+  },
+  requestAnimationFrame: (fn) => frames.push(fn),
+  cancelAnimationFrame: (id) => {
+    if (id) frames[id - 1] = null;
+  },
   fetch: () => new Promise(() => {}),
 };
 vm.createContext(context);
@@ -85,3 +94,60 @@ send(turn(1, "n1", "Hello?", "Fresh answer", "completed", "boot-2"));
 assert.strictEqual(answer(), "Fresh answer");
 
 console.log("PASS: kiosk display ordering");
+
+// --- Long answers scroll vertically to the end; short answers stay still ---
+const viewport = document.getElementById("answer-viewport");
+const runScrollDelay = () => {
+  const pending = timers.findIndex((timer) => timer && timer.ms === 2500);
+  assert.ok(pending >= 0, "an answer schedules its scroll");
+  const { fn } = timers[pending];
+  timers[pending] = null;
+  fn();
+};
+const runFrames = (untilMs, stepMs = 500) => {
+  const positions = [];
+  for (let now = 0; now <= untilMs; now += stepMs) {
+    const pending = frames.findIndex(Boolean);
+    if (pending < 0) break;
+    const fn = frames[pending];
+    frames[pending] = null;
+    fn(now);
+    positions.push(viewport.scrollTop);
+  }
+  return positions;
+};
+const clearScroll = () => {
+  timers.length = 0;
+  frames.length = 0;
+};
+
+clearScroll();
+Object.assign(viewport, { scrollHeight: 60, clientHeight: 60, scrollTop: 0 });
+send(turn(2, "n2", "Short?", "Short answer.", "speaking", "boot-2"));
+runScrollDelay();
+assert.strictEqual(frames.filter(Boolean).length, 0, "short answers stay stationary");
+
+clearScroll();
+const longAnswer = "This is a long answer. ".repeat(40).trim();
+Object.assign(viewport, { scrollHeight: 400, clientHeight: 100, scrollTop: 0 });
+send(turn(3, "n3", "Long?", longAnswer, "speaking", "boot-2"));
+assert.strictEqual(answer(), longAnswer, "the displayed text is the full spoken text");
+runScrollDelay();
+const first = runFrames(10000);
+assert.ok(first.at(-1) > 0 && first.at(-1) < 300, "scrolls gradually");
+
+// A repeated snapshot of the same answer must not restart the scroll
+send(turn(4, "n3", "Long?", longAnswer, "completed", "boot-2"));
+assert.strictEqual(viewport.scrollTop, first.at(-1));
+assert.strictEqual(timers.filter((timer) => timer && timer.ms === 2500).length, 0);
+
+const rest = runFrames(600000);
+assert.strictEqual(viewport.scrollTop, 300, "reaches the end");
+assert.ok(rest.every((position, i) => i === 0 || position >= rest[i - 1]));
+assert.strictEqual(frames.filter(Boolean).length, 0, "stops at the end");
+
+// A new answer starts again from the top, even when its text is identical
+send(turn(6, "n4", "Again?", longAnswer, "speaking", "boot-2"));
+assert.strictEqual(viewport.scrollTop, 0);
+
+console.log("PASS: kiosk answer auto-scroll");

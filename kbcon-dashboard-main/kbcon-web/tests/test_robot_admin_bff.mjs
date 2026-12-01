@@ -329,6 +329,27 @@ async function runTests() {
     assert.equal(lastForwardedPayload.category, "healthcare");
   });
 
+  await test("3.3b Admin CAN switch category and knowledge mode in one request -> HTTP 200", async () => {
+    lastForwardedPayload = null;
+    const req = new Request("http://localhost:3000/api/admin/robots", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${ADMIN_TOKEN}`,
+      },
+      body: JSON.stringify({
+        robotId: "Kb-001",
+        category: "healthcare",
+        knowledgeModeId: "hosp-square",
+      }),
+    });
+    const res = await PATCH(req);
+    assert.equal(res.status, 200);
+    assert.equal(lastForwardedPayload.category, "healthcare");
+    assert.equal(lastForwardedPayload.knowledgeModeId, "hosp-square");
+    assert.equal(lastForwardedPayload.adminId, undefined);
+  });
+
   await test("3.4 Admin CAN update language of assigned robot -> HTTP 200", async () => {
     lastForwardedPayload = null;
     const req = new Request("http://localhost:3000/api/admin/robots", {

@@ -19,16 +19,21 @@ export type ModeCardState =
   | "active" // this is the selected robot's assigned mode
   | "change" // compatible; the robot currently uses another mode
   | "activate" // compatible; the robot has no active mode
-  | "incompatible"
+  | "switch" // other category; assigning it also changes the robot's category
   | "no-robot";
+
+/** The robot category that goes with a mode. Assignment saves both together. */
+export function robotCategoryForMode(
+  modeCategory: AssignableMode["category"],
+): AssignableRobot["category"] {
+  return modeCategory === "hospital" ? "healthcare" : "institution";
+}
 
 export function isModeCompatible(
   robotCategory: AssignableRobot["category"],
   modeCategory: AssignableMode["category"],
 ): boolean {
-  return robotCategory === "healthcare"
-    ? modeCategory === "hospital"
-    : modeCategory === "university";
+  return robotCategory === robotCategoryForMode(modeCategory);
 }
 
 /** The robot's assigned mode, or null when unset, unknown or incompatible. */
@@ -47,7 +52,7 @@ export function getModeCardState<M extends AssignableMode>(
   modes: readonly M[],
 ): ModeCardState {
   if (!robot) return "no-robot";
-  if (!isModeCompatible(robot.category, mode.category)) return "incompatible";
+  if (!isModeCompatible(robot.category, mode.category)) return "switch";
   const active = findActiveMode(robot, modes);
   if (active?.mode_id === mode.mode_id) return "active";
   return active ? "change" : "activate";

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   findActiveMode,
   getModeCardState,
+  robotCategoryForMode,
 } from "../src/features/knowledge-base/mode-assignment.ts";
 import { consumeSseStream, createSpeechGate } from "../src/features/assistant/stream-utils.ts";
 
@@ -21,15 +22,15 @@ const MODES = [
 const states = (robot) =>
   Object.fromEntries(MODES.map((m) => [m.mode_id, getModeCardState(robot, m, MODES)]));
 
-// Healthcare robot assigned Green Life: exactly one active card, universities incompatible
+// Healthcare robot assigned Green Life: exactly one active card, universities offered as a category switch
 const kb001 = { category: "healthcare", knowledgeModeId: "hosp-greenlife" };
 assert.deepEqual(states(kb001), {
   "hosp-square": "change",
   "hosp-greenlife": "active",
   "hosp-ewmch": "change",
-  "univ-ewu": "incompatible",
-  "univ-bup": "incompatible",
-  "univ-buhs": "incompatible",
+  "univ-ewu": "switch",
+  "univ-bup": "switch",
+  "univ-buhs": "switch",
 });
 
 // After the persisted assignment changes, the badge follows it
@@ -40,12 +41,20 @@ assert.equal(states({ ...kb001, knowledgeModeId: "hosp-square" })["hosp-greenlif
 const campus = { category: "institution", knowledgeModeId: "univ-bup" };
 assert.equal(states(campus)["univ-bup"], "active");
 assert.equal(states(campus)["univ-buhs"], "change");
-assert.equal(states(campus)["hosp-greenlife"], "incompatible");
+assert.equal(states(campus)["hosp-greenlife"], "switch");
 
-// An incompatible stored assignment is never shown as active
+// Assigning any mode saves the matching robot category with it
+assert.equal(robotCategoryForMode("hospital"), "healthcare");
+assert.equal(robotCategoryForMode("university"), "institution");
+const switched = { category: robotCategoryForMode("university"), knowledgeModeId: "univ-ewu" };
+assert.equal(states(switched)["univ-ewu"], "active");
+assert.equal(states(switched)["hosp-greenlife"], "switch");
+assert.equal(Object.values(states(switched)).filter((s) => s === "active").length, 1);
+
+// A mismatched stored assignment is never shown as active
 const stale = { category: "healthcare", knowledgeModeId: "univ-buhs" };
 assert.equal(findActiveMode(stale, MODES), null);
-assert.equal(states(stale)["univ-buhs"], "incompatible");
+assert.equal(states(stale)["univ-buhs"], "switch");
 assert.equal(states(stale)["hosp-square"], "activate");
 
 // No assignment, and no selected robot

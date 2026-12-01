@@ -20,8 +20,11 @@ import type { CreatePersonInput, QAPair } from "./types";
 interface CreatePersonDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Starts face capture. The form keeps its values until registration succeeds. */
   onSubmit: (data: CreatePersonInput) => Promise<unknown>;
   robots?: Array<{ id: string; name: string }>;
+  /** Explains why the form came back after an unfinished registration. */
+  notice?: string | null;
 }
 
 export function CreatePersonDialog({
@@ -29,6 +32,7 @@ export function CreatePersonDialog({
   onOpenChange,
   onSubmit,
   robots = [],
+  notice,
 }: CreatePersonDialogProps) {
   const t = useTranslations("People");
 
@@ -41,6 +45,7 @@ export function CreatePersonDialog({
   const [workingHours, setWorkingHours] = useState("");
   const [profileDescription, setProfileDescription] = useState("");
   const [qaPairs, setQaPairs] = useState<QAPair[]>([]);
+  const [consented, setConsented] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,6 +59,7 @@ export function CreatePersonDialog({
     setWorkingHours("");
     setProfileDescription("");
     setQaPairs([]);
+    setConsented(false);
     setError(null);
   };
 
@@ -78,7 +84,11 @@ export function CreatePersonDialog({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!displayName.trim()) {
-      setError("Display name is required.");
+      setError(t("nameRequired"));
+      return;
+    }
+    if (!consented) {
+      setError(t("consentRequired"));
       return;
     }
 
@@ -90,6 +100,8 @@ export function CreatePersonDialog({
         (q) => q.question.trim() && q.answer.trim()
       );
       await onSubmit({
+        face_registration: true,
+        consent_confirmed: true,
         display_name: displayName.trim(),
         preferred_name: preferredName.trim() || undefined,
         robot_id: selectedRobotId || undefined,
@@ -100,8 +112,8 @@ export function CreatePersonDialog({
         profile_description: profileDescription.trim() || undefined,
         qa_pairs: validQa.length > 0 ? validQa : undefined,
       });
-      resetForm();
-      onOpenChange(false);
+      // Consent is confirmed again for every capture attempt.
+      setConsented(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to register person");
     } finally {
@@ -123,10 +135,16 @@ export function CreatePersonDialog({
             <UserPlus className="size-5 text-sky-600" />
             {t("registerPerson")}
           </DialogTitle>
-          <DialogDescription>{t("subtitle")}</DialogDescription>
+          <DialogDescription>{t("registrationSteps")}</DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4 py-2">
+          {notice && !error && (
+            <div role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              {notice}
+            </div>
+          )}
+
           {error && (
             <div className="rounded-md bg-red-50 p-3 text-sm text-red-600 border border-red-200">
               {error}
@@ -290,6 +308,17 @@ export function CreatePersonDialog({
             )}
           </div>
 
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-sky-200 bg-sky-50/60 p-3 text-sm text-sky-950">
+            <input
+              type="checkbox"
+              checked={consented}
+              onChange={(e) => setConsented(e.target.checked)}
+              className="mt-0.5 size-4 shrink-0 accent-sky-600"
+              required
+            />
+            <span>{t("consentConfirm")} *</span>
+          </label>
+
           <DialogFooter className="pt-4">
             <Button
               type="button"
@@ -301,7 +330,7 @@ export function CreatePersonDialog({
             </Button>
             <Button type="submit" disabled={submitting} className="gap-2">
               {submitting && <Loader2 className="size-4 animate-spin" />}
-              {submitting ? t("saving") : t("save")}
+              {submitting ? t("saving") : t("continueToFace")}
             </Button>
           </DialogFooter>
         </form>

@@ -174,6 +174,24 @@ export const ALLOWED_DH360_RULES: RouteRule[] = [
     scope: "consent:manage",
   },
 
+  // Discard an unfinished single-step registration
+  {
+    name: "person_registration",
+    pattern: /^\/persons\/([A-Za-z0-9_-]+)\/registration\/?$/,
+    allowedMethods: ["DELETE"],
+    minRole: "admin",
+    scope: "persons:create",
+  },
+
+  // Every editable profile field, for the profile editor
+  {
+    name: "person_details",
+    pattern: /^\/persons\/([A-Za-z0-9_-]+)\/details\/?$/,
+    allowedMethods: ["GET"],
+    minRole: "admin",
+    scope: "persons:update",
+  },
+
   // Person Profile by ID: Read, Update, Delete
   {
     name: "person_entity",

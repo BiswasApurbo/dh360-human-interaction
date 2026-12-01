@@ -50,9 +50,12 @@ interface EnrollmentDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess: () => void;
+  /** Optional note shown above the capture, e.g. during a new registration. */
+  note?: string;
 }
 
 interface EnrollmentDialogContentProps {
+  note?: string;
   person: PersonProfile;
   onClose: () => void;
   onSuccess: () => void;
@@ -62,6 +65,7 @@ function EnrollmentDialogContent({
   person,
   onClose,
   onSuccess,
+  note,
 }: EnrollmentDialogContentProps) {
   const t = useTranslations("People");
   const { user, loading: authLoading } = useAuth();
@@ -650,6 +654,12 @@ function EnrollmentDialogContent({
 
         {/* Content Body */}
         <div className="p-6 space-y-4 overflow-y-auto">
+          {note && !success && (
+            <p className="rounded-xl bg-amber-50 p-3 text-xs font-medium text-amber-800 ring-1 ring-amber-200">
+              {note}
+            </p>
+          )}
+
           {error && (
             <div className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-xs font-medium text-red-700 ring-1 ring-red-200">
               <AlertCircle className="size-4 shrink-0" />
@@ -977,6 +987,7 @@ export function EnrollmentDialog({
   open,
   onOpenChange,
   onSuccess,
+  note,
 }: EnrollmentDialogProps) {
   if (!open || !person) return null;
 
@@ -986,6 +997,7 @@ export function EnrollmentDialog({
       person={person}
       onClose={() => onOpenChange(false)}
       onSuccess={onSuccess}
+      note={note}
     />
   );
 }

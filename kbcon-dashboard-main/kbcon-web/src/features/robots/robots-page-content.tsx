@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, Copy, Cpu, KeyRound, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Copy, Cpu, KeyRound, Loader2, Plus, RefreshCw, Trash2, Settings2 } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { useAuth } from "@/features/auth/use-auth";
 import { useRole } from "@/features/auth/use-role";
@@ -405,19 +405,19 @@ export function RobotsPageContent() {
         <table className="w-full min-w-[640px] text-left text-sm">
           <thead className="bg-sky-100 text-sky-900">
             <tr>
-              <th className="px-3 py-3 font-semibold">{t("robotId")}</th>
-              <th className="px-3 py-3 font-semibold">{t("name")}</th>
-              <th className="px-3 py-3 font-semibold">Category</th>
-              <th className="px-3 py-3 font-semibold">{t("language")}</th>
+              <th className="whitespace-nowrap px-2 py-3 font-semibold">{t("robotId")}</th>
+              <th className="whitespace-nowrap px-2 py-3 font-semibold">{t("name")}</th>
+              <th className="whitespace-nowrap px-2 py-3 font-semibold">Category</th>
+              <th className="whitespace-nowrap px-2 py-3 font-semibold">{t("language")}</th>
               {!isSuper && (
-                <th className="px-3 py-3 font-semibold">Knowledge Mode</th>
+                <th className="whitespace-nowrap px-2 py-3 font-semibold">Knowledge Mode</th>
               )}
-              <th className="px-3 py-3 font-semibold">{t("status")}</th>
+              <th className="whitespace-nowrap px-2 py-3 font-semibold">{t("status")}</th>
               {isSuper && (
-                <th className="px-3 py-3 font-semibold">{t("assignedTo")}</th>
+                <th className="whitespace-nowrap px-2 py-3 font-semibold">{t("assignedTo")}</th>
               )}
-              <th className="px-3 py-3 font-semibold">{t("firmware")}</th>
-              <th className="px-3 py-3 text-right font-semibold">Actions</th>
+              <th className="whitespace-nowrap px-2 py-3 font-semibold">{t("firmware")}</th>
+              <th className="bg-sky-100 px-2 py-3 text-right font-semibold md:sticky md:right-0">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -455,7 +455,7 @@ export function RobotsPageContent() {
                 animate={{ opacity: 1 }}
                 className="border-t border-sky-100"
               >
-                <td className="px-3 py-3 font-mono text-xs font-semibold text-sky-900">
+                <td className="whitespace-nowrap px-2 py-3 font-mono text-xs font-semibold text-sky-900">
                   <Link
                     href={`/robots/${r.id}`}
                     className="text-sky-700 underline-offset-2 hover:underline"
@@ -463,8 +463,10 @@ export function RobotsPageContent() {
                     {r.id}
                   </Link>
                 </td>
-                <td className="min-w-48 px-3 py-3 font-medium text-sky-900">{r.name}</td>
-                <td className="px-3 py-3">
+                <td className="px-2 py-3 font-medium text-sky-900">
+                  <div className="min-w-32 max-w-64 wrap-anywhere">{r.name}</div>
+                </td>
+                <td className="px-2 py-3">
                   {isSuper ? (
                     r.category === "institution" ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
@@ -502,7 +504,7 @@ export function RobotsPageContent() {
                     </div>
                   )}
                 </td>
-                <td className="px-3 py-3">
+                <td className="px-2 py-3">
                   <div className="flex items-center gap-1.5">
                     <select
                       value={r.language === "en" ? "en" : "bn"}
@@ -519,13 +521,13 @@ export function RobotsPageContent() {
                   </div>
                 </td>
                 {!isSuper && (
-                  <td className="px-3 py-3">
+                  <td className="px-2 py-3">
                     <div className="flex items-center gap-1.5">
                       <select
                         value={r.knowledgeModeId ?? ""}
                         disabled={busyModeId === r.id || r.assignedAdminId !== user?.uid}
                         onChange={(e) => updateKnowledgeMode(r.id, e.target.value)}
-                        className="h-8 max-w-[210px] rounded-lg border border-sky-200 bg-white px-2 text-xs font-medium text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 cursor-pointer"
+                        className="h-8 w-40 rounded-lg border border-sky-200 bg-white px-2 text-xs font-medium text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 cursor-pointer"
                       >
                         <option value="">Default (None)</option>
                         {getAllowedModes(r).map((m) => (
@@ -540,7 +542,7 @@ export function RobotsPageContent() {
                     </div>
                   </td>
                 )}
-                <td className="px-3 py-3">
+                <td className="px-2 py-3">
                   <div className="flex flex-col gap-1 items-start">
                     <span
                       className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyle[effectiveStatus(r, now)]}`}
@@ -563,13 +565,13 @@ export function RobotsPageContent() {
                   </div>
                 </td>
                 {isSuper && (
-                  <td className="px-3 py-3">
+                  <td className="px-2 py-3">
                     <div className="flex items-center gap-2">
                       <select
                         value={r.assignedAdminId ?? ""}
                         disabled={busyId === r.id}
                         onChange={(e) => assign(r.id, e.target.value)}
-                        className="h-8 max-w-[180px] rounded-lg border border-sky-200 bg-white px-2 text-xs text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60"
+                        className="h-8 w-36 truncate rounded-lg border border-sky-200 bg-white px-2 text-xs text-sky-900 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60"
                       >
                         <option value="">{t("unassigned")}</option>
                         {admins
@@ -588,28 +590,30 @@ export function RobotsPageContent() {
                     </div>
                   </td>
                 )}
-                <td className="px-3 py-3 font-mono text-xs text-sky-800">
-                  {r.firmwareVersion ?? "—"}
+                <td className="px-2 py-3 font-mono text-[11px] text-sky-800">
+                  <div className="min-w-20 max-w-32 wrap-anywhere">{r.firmwareVersion ?? "—"}</div>
                 </td>
-                <td className="min-w-52 px-3 py-3 text-right">
-                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <td className="bg-white px-2 py-3 text-right md:sticky md:right-0 md:border-l md:border-sky-100">
+                  {/* Icons keep the column narrow; labels appear when there is room. */}
+                  <div className="flex items-center justify-end gap-1.5">
                     {(isSuper || (user && r.assignedAdminId === user.uid)) && (
                       <button
                         type="button"
                         disabled={reconnectingId === r.id}
                         onClick={() => reconnectRobot(r.id)}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-sky-800 ring-1 ring-sky-300 hover:bg-sky-50 disabled:opacity-60"
+                        className="inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-sky-800 ring-1 ring-sky-300 hover:bg-sky-50 disabled:opacity-60"
                         title="Probe and reconnect robot"
+                        aria-label="Reconnect"
                       >
                         {reconnectingId === r.id ? (
                           <>
                             <Loader2 className="size-3.5 animate-spin text-sky-600" />
-                            <span>Reconnecting...</span>
+                            <span className="hidden 2xl:inline">Reconnecting...</span>
                           </>
                         ) : (
                           <>
                             <RefreshCw className="size-3.5 text-sky-600" />
-                            <span>Reconnect</span>
+                            <span className="hidden 2xl:inline">Reconnect</span>
                           </>
                         )}
                       </button>
@@ -619,18 +623,22 @@ export function RobotsPageContent() {
                         <button
                           type="button"
                           onClick={() => setConfigId(r.id)}
-                          className="inline-flex h-8 items-center rounded-lg px-3 text-xs font-semibold text-sky-800 ring-1 ring-sky-300 hover:bg-sky-50"
+                          className="inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-sky-800 ring-1 ring-sky-300 hover:bg-sky-50"
+                          title={t("configure")}
+                          aria-label={t("configure")}
                         >
-                          {t("configure")}
+                          <Settings2 className="size-3.5 text-sky-600" />
+                          <span className="hidden 2xl:inline">{t("configure")}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(r)}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-rose-700 ring-1 ring-rose-300 hover:bg-rose-50"
+                          className="inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold text-rose-700 ring-1 ring-rose-300 hover:bg-rose-50"
                           title={t("deleteRobot")}
+                          aria-label={t("deleteRobot")}
                         >
                           <Trash2 className="size-3.5 text-rose-600" />
-                          <span>{t("deleteRobot")}</span>
+                          <span className="hidden 2xl:inline">{t("deleteRobot")}</span>
                         </button>
                       </>
                     )}

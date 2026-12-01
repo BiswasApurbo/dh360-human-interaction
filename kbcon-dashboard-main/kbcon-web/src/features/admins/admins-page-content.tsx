@@ -266,13 +266,13 @@ export function AdminsPageContent() {
         <table className="w-full min-w-[680px] text-left text-sm">
           <thead className="bg-sky-100/70 text-sky-900">
             <tr>
-              <th className="px-3 py-3 font-semibold">{t("name")}</th>
-              <th className="px-3 py-3 font-semibold">{t("email")}</th>
-              <th className="px-3 py-3 font-semibold">Role</th>
-              <th className="px-3 py-3 font-semibold">Assigned Robots</th>
-              <th className="px-3 py-3 font-semibold">{t("status")}</th>
-              <th className="px-3 py-3 font-semibold">Permissions</th>
-              <th className="bg-sky-100 px-3 py-3 text-right font-semibold md:sticky md:right-0">
+              <th className="px-2 py-3 font-semibold">{t("name")}</th>
+              <th className="px-2 py-3 font-semibold">{t("email")}</th>
+              <th className="px-2 py-3 font-semibold">Role</th>
+              <th className="px-2 py-3 font-semibold">Assigned Robots</th>
+              <th className="px-2 py-3 font-semibold">{t("status")}</th>
+              <th className="px-2 py-3 font-semibold">Permissions</th>
+              <th className="bg-sky-100 px-2 py-3 text-right font-semibold md:sticky md:right-0">
                 {t("actions")}
               </th>
             </tr>
@@ -322,15 +322,15 @@ export function AdminsPageContent() {
                   animate={{ opacity: 1 }}
                   className="border-t border-sky-100 hover:bg-sky-50/40 transition-colors"
                 >
-                  <td className="min-w-48 px-3 py-3 font-medium text-sky-950">
-                    {a.name}
+                  <td className="px-2 py-3 font-medium text-sky-950">
+                    <div className="min-w-28 max-w-56 wrap-anywhere">{a.name}</div>
                   </td>
-                  <td className="px-3 py-3 text-sky-800 font-mono text-xs">
-                    {a.email}
+                  <td className="px-2 py-3 text-sky-800 font-mono text-xs">
+                    <div className="min-w-36 max-w-72 wrap-anywhere">{a.email}</div>
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-2 py-3">
                     <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold ${
                         isAccountSuper
                           ? "bg-purple-100 text-purple-800 ring-1 ring-purple-300"
                           : "bg-sky-100 text-sky-800"
@@ -344,17 +344,17 @@ export function AdminsPageContent() {
                       <span>{isAccountSuper ? "Super Admin" : "Admin"}</span>
                     </span>
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-2 py-3">
                     {isAccountSuper ? (
                       <span className="text-xs text-purple-700 font-semibold">
                         All Robots
                       </span>
                     ) : a.assignedRobots && a.assignedRobots.length > 0 ? (
-                      <div className="flex min-w-36 max-w-xs flex-wrap gap-1">
+                      <div className="flex min-w-24 max-w-xs flex-wrap gap-1">
                         {a.assignedRobots.map((rId) => (
                           <span
                             key={rId}
-                            className="rounded bg-sky-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-900 border border-sky-300"
+                            className="rounded bg-sky-100 px-1.5 py-0.5 font-mono wrap-anywhere text-[11px] font-semibold text-sky-900 border border-sky-300"
                           >
                             {rId}
                           </span>
@@ -364,7 +364,7 @@ export function AdminsPageContent() {
                       <span className="text-xs text-slate-400 italic">None</span>
                     )}
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-2 py-3">
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                         a.active
@@ -375,13 +375,13 @@ export function AdminsPageContent() {
                       {a.active ? t("active") : t("disabled")}
                     </span>
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-2 py-3">
                     {isAccountSuper ? (
                       <span className="text-xs text-purple-700 font-semibold">
                         All Permitted
                       </span>
                     ) : (
-                      <div className="flex min-w-36 max-w-xs flex-wrap gap-1">
+                      <div className="flex min-w-24 max-w-xs flex-wrap gap-1">
                         {Object.entries(a.permissions || {})
                           .filter(([, v]) => v)
                           .map(([k]) => (
@@ -395,8 +395,8 @@ export function AdminsPageContent() {
                       </div>
                     )}
                   </td>
-                  <td className="min-w-52 bg-white px-3 py-3 text-right md:sticky md:right-0 md:border-l md:border-sky-100">
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <td className="bg-white px-2 py-3 text-right md:sticky md:right-0 md:border-l md:border-sky-100">
+                    <div className="flex items-center justify-end gap-1">
                       {!isAccountSuper && (
                         <>
                           <button
@@ -417,6 +417,7 @@ export function AdminsPageContent() {
                             disabled={busyUid === a.uid}
                             onClick={() => triggerPasswordReset(a.uid, a.email)}
                             title="Send Password Reset Email"
+                            aria-label="Send Password Reset Email"
                             className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 disabled:opacity-60"
                           >
                             <KeyRound className="size-3.5" />
@@ -427,6 +428,7 @@ export function AdminsPageContent() {
                             disabled={busyUid === a.uid}
                             onClick={() => revokeSessions(a.uid)}
                             title="Revoke Active Sessions"
+                            aria-label="Revoke Active Sessions"
                             className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-amber-800 ring-1 ring-amber-300 hover:bg-amber-50 disabled:opacity-60"
                           >
                             <LogOut className="size-3.5" />
@@ -437,6 +439,7 @@ export function AdminsPageContent() {
                             disabled={busyUid === a.uid}
                             onClick={() => setDeleteConfirmUser(a)}
                             title="Delete Admin Account"
+                            aria-label="Delete Admin Account"
                             className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-red-700 ring-1 ring-red-300 hover:bg-red-50 disabled:opacity-60"
                           >
                             <Trash2 className="size-3.5" />

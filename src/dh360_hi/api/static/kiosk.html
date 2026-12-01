@@ -301,6 +301,7 @@
     .status-container {
       flex: 2;
       height: 20vh;
+      min-height: 11rem;
       width: 100%;
       background: rgba(10, 15, 29, 0.95);
       border-top: 1px solid rgba(255, 255, 255, 0.08);
@@ -386,29 +387,51 @@
     /* Subtitle & Transcript Display */
     .transcript-box {
       flex: 1;
+      min-height: 0;
       display: flex;
       flex-direction: column;
-      justify-content: center;
       margin: 0.4rem 0;
       overflow: hidden;
     }
 
+    /* The answer scrolls vertically inside this area when it is taller than the space. */
+    .answer-viewport {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow-x: hidden;
+      overflow-y: auto;
+      scrollbar-width: none;
+    }
+
+    .answer-viewport::-webkit-scrollbar {
+      display: none;
+    }
+
+
     .subtitle-text {
       font-size: 1.15rem;
       line-height: 1.4;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
       color: #f8fafc;
       font-weight: 500;
     }
 
     .subtitle-text.user-speech {
+      flex-shrink: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       color: #94a3b8;
       font-size: 0.95rem;
     }
 
     .subtitle-text.robot-speech {
+      /* Auto margins centre a short answer without cutting off the top of a long one. */
+      margin: auto 0;
+      flex-shrink: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
       color: #38bdf8;
       font-weight: 600;
     }
@@ -439,6 +462,14 @@
     .connection-dot.offline {
       background: #f59e0b;
       box-shadow: 0 0 8px #f59e0b;
+    }
+
+    /* Narrow portrait screens wrap the status badges, so the panel needs more height. */
+    @media (max-width: 600px) {
+      .status-container {
+        min-height: 17rem;
+        padding: 0.75rem 1rem;
+      }
     }
   </style>
 </head>
@@ -495,7 +526,9 @@
 
     <div class="transcript-box">
       <div class="subtitle-text user-speech" id="subtitle-user"></div>
-      <div class="subtitle-text robot-speech" id="subtitle-robot">Hello, I'm KBCON. How may I help you?</div>
+      <div class="answer-viewport" id="answer-viewport">
+        <div class="subtitle-text robot-speech" id="subtitle-robot">Hello, I'm KBCON. How may I help you?</div>
+      </div>
     </div>
 
     <div class="status-footer">
@@ -609,6 +642,53 @@
       setTimeout(() => ripple.remove(), 600);
     }
 
+    // Auto-scroll for answers taller than the answer area. The pace follows an estimate
+    // of how long the answer takes to say, kept slow enough to read.
+    const SCROLL_START_DELAY_MS = 2500;
+    const SPOKEN_WORDS_PER_SECOND = 2.3;
+    const MIN_SCROLL_PX_PER_SECOND = 8;
+    const MAX_SCROLL_PX_PER_SECOND = 40;
+    let shownAnswerKey = null;
+    let scrollTimer = null;
+    let scrollFrame = null;
+
+    function stopAnswerScroll() {
+      clearTimeout(scrollTimer);
+      cancelAnimationFrame(scrollFrame);
+    }
+
+    function startAnswerScroll() {
+      stopAnswerScroll();
+      const viewport = document.getElementById("answer-viewport");
+      viewport.scrollTop = 0;
+      scrollTimer = setTimeout(() => {
+        const distance = viewport.scrollHeight - viewport.clientHeight;
+        if (distance <= 1) return;
+        const words = document.getElementById("subtitle-robot").textContent.trim().split(/\s+/).length;
+        const readingSeconds = Math.max(1, words / SPOKEN_WORDS_PER_SECOND - 2 * SCROLL_START_DELAY_MS / 1000);
+        const speed = Math.min(MAX_SCROLL_PX_PER_SECOND, Math.max(MIN_SCROLL_PX_PER_SECOND, distance / readingSeconds));
+        let startedAt = null;
+        const step = (now) => {
+          if (startedAt === null) startedAt = now;
+          const position = Math.min(distance, (now - startedAt) / 1000 * speed);
+          viewport.scrollTop = position;
+          if (position < distance) scrollFrame = requestAnimationFrame(step);
+        };
+        scrollFrame = requestAnimationFrame(step);
+      }, SCROLL_START_DELAY_MS);
+    }
+
+    // Snapshots repeat while an answer is spoken, so only a new answer restarts scrolling.
+    function showAnswer(text, turnId) {
+      const key = JSON.stringify([turnId || "", text]);
+      if (key === shownAnswerKey) return;
+      shownAnswerKey = key;
+      document.getElementById("subtitle-robot").textContent = text;
+      startAnswerScroll();
+    }
+
+    window.addEventListener("resize", startAnswerScroll);
+
     function renderUI() {
       const lang = currentState.language === "en" ? "en" : "bn";
       const s = STRINGS[lang];
@@ -668,13 +748,12 @@
 
       // The answer line always belongs to the question above it. Until that turn has an
       // answer, say so instead of leaving the previous turn's text on screen.
-      const robotLine = document.getElementById("subtitle-robot");
       if (currentState.last_robot_response) {
-        robotLine.textContent = currentState.last_robot_response;
+        showAnswer(currentState.last_robot_response, currentState.turn_id);
       } else if (currentState.turn_id) {
         const pending = ["waiting", "receiving"].includes(currentState.turn_status);
         const label = currentState.turn_status === "failed" ? "error" : currentState.turn_status;
-        robotLine.textContent = pending ? s.thinking : (s[label] || "");
+        showAnswer(pending ? s.thinking : (s[label] || ""), currentState.turn_id);
       }
     }
 

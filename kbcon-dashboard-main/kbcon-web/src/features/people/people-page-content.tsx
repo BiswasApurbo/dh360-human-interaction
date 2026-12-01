@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { motion } from "motion/react";
 import { Plus, RefreshCw, AlertCircle, ShieldAlert, Bot, Loader2 } from "lucide-react";
@@ -15,7 +15,7 @@ import { ResetBiometricsDialog } from "./reset-biometrics-dialog";
 import { PersonDetailSheet } from "./person-detail-sheet";
 import { EnrollmentDialog } from "./enrollment-dialog";
 import { AuthorizationDialog } from "./authorization-dialog";
-import type { PersonProfile } from "./types";
+import type { CreatePersonInput, PersonProfile } from "./types";
 
 export function PeoplePageContent() {
   const t = useTranslations("People");
@@ -29,6 +29,8 @@ export function PeoplePageContent() {
     error,
     refresh,
     createPerson,
+    abandonRegistration,
+    getPersonDetails,
     updatePerson,
     updateConsent,
     getConsentHistory,
@@ -46,6 +48,71 @@ export function PeoplePageContent() {
   const [personToEnroll, setPersonToEnroll] = useState<PersonProfile | null>(null);
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [registrationNotice, setRegistrationNotice] = useState<string | null>(null);
+  const [registeringId, setRegisteringId] = useState<string | null>(null);
+  const [createFormKey, setCreateFormKey] = useState(0);
+  // The person whose registration still depends on face capture succeeding.
+  const pendingRegistrationRef = useRef<string | null>(null);
+
+  const abandonRef = useRef(abandonRegistration);
+  useEffect(() => {
+    abandonRef.current = abandonRegistration;
+  }, [abandonRegistration]);
+
+  // Leaving the page mid-capture discards the unfinished registration. The backend
+  // refuses to remove a completed person and cleans up anything this request misses.
+  useEffect(() => {
+    const discard = () => {
+      const personId = pendingRegistrationRef.current;
+      if (personId) void abandonRef.current(personId).catch(() => {});
+    };
+    window.addEventListener("pagehide", discard);
+    return () => {
+      window.removeEventListener("pagehide", discard);
+      discard();
+    };
+  }, []);
+
+  const handleRegister = async (input: CreatePersonInput) => {
+    const person = await createPerson(input);
+    pendingRegistrationRef.current = person.person_id;
+    setRegisteringId(person.person_id);
+    setRegistrationNotice(null);
+    setCreateOpen(false);
+    setPersonToEnroll(person);
+    setEnrollOpen(true);
+  };
+
+  const handleEnrollSuccess = useCallback(() => {
+    if (pendingRegistrationRef.current) {
+      pendingRegistrationRef.current = null;
+      setCreateFormKey((key) => key + 1); // start the next registration with an empty form
+    }
+    void refresh();
+  }, [refresh]);
+
+  const handleEnrollOpenChange = (open: boolean) => {
+    setEnrollOpen(open);
+    if (open) return;
+    const unfinishedId = pendingRegistrationRef.current;
+    pendingRegistrationRef.current = null;
+    setRegisteringId(null);
+    if (!unfinishedId) return;
+    void (async () => {
+      try {
+        if (await abandonRegistration(unfinishedId)) {
+          setRegistrationNotice(t("registrationDiscarded"));
+          setCreateOpen(true);
+          return;
+        }
+        setCreateFormKey((key) => key + 1);
+      } catch {
+        setRegistrationNotice(t("registrationDiscardFailed"));
+        setCreateOpen(true);
+      }
+      await refresh();
+    })();
+  };
 
   const handleSelectPerson = (person: PersonProfile) => {
     setSelectedPerson(person);
@@ -181,9 +248,14 @@ export function PeoplePageContent() {
 
       {/* Dialogs & Sheets */}
       <CreatePersonDialog
+        key={createFormKey}
         open={createOpen}
-        onOpenChange={setCreateOpen}
-        onSubmit={createPerson}
+        onOpenChange={(open) => {
+          if (!open) setRegistrationNotice(null);
+          setCreateOpen(open);
+        }}
+        onSubmit={handleRegister}
+        notice={registrationNotice}
         robots={robots}
       />
 
@@ -191,7 +263,19 @@ export function PeoplePageContent() {
         person={selectedPerson}
         open={sheetOpen}
         onOpenChange={setSheetOpen}
-        onUpdate={updatePerson}
+        onUpdate={async (personId, data) => {
+          const updated = await updatePerson(personId, data);
+          // Refresh so a changed robot is reflected in a filtered list.
+          void refresh();
+          return updated;
+        }}
+        onGetDetails={getPersonDetails}
+        onRequestReplaceFace={(person) => {
+          // The capture window replaces the profile panel, which would block its clicks.
+          setSheetOpen(false);
+          handleRequestEnroll(person);
+        }}
+        robots={robots}
         onUpdateConsent={updateConsent}
         onGetConsentHistory={getConsentHistory}
       />
@@ -216,8 +300,9 @@ export function PeoplePageContent() {
       <EnrollmentDialog
         person={personToEnroll}
         open={enrollOpen}
-        onOpenChange={setEnrollOpen}
-        onSuccess={refresh}
+        onOpenChange={handleEnrollOpenChange}
+        onSuccess={handleEnrollSuccess}
+        note={registeringId && personToEnroll?.person_id === registeringId ? t("registrationPending") : undefined}
       />
 
       <AuthorizationDialog
