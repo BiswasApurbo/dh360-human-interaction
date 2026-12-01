@@ -95,7 +95,7 @@ assert.strictEqual(answer(), "Fresh answer");
 
 console.log("PASS: kiosk display ordering");
 
-// --- Long answers scroll vertically to the end; short answers stay still ---
+// --- Long answers scroll horizontally to the end; short answers stay still ---
 const viewport = document.getElementById("answer-viewport");
 const runScrollDelay = () => {
   const pending = timers.findIndex((timer) => timer && timer.ms === 2500);
@@ -112,7 +112,7 @@ const runFrames = (untilMs, stepMs = 500) => {
     const fn = frames[pending];
     frames[pending] = null;
     fn(now);
-    positions.push(viewport.scrollTop);
+    positions.push(viewport.scrollLeft);
   }
   return positions;
 };
@@ -122,33 +122,36 @@ const clearScroll = () => {
 };
 
 clearScroll();
-Object.assign(viewport, { scrollHeight: 60, clientHeight: 60, scrollTop: 0 });
+Object.assign(viewport, { scrollWidth: 600, clientWidth: 600, scrollLeft: 0 });
 send(turn(2, "n2", "Short?", "Short answer.", "speaking", "boot-2"));
 runScrollDelay();
 assert.strictEqual(frames.filter(Boolean).length, 0, "short answers stay stationary");
 
 clearScroll();
 const longAnswer = "This is a long answer. ".repeat(40).trim();
-Object.assign(viewport, { scrollHeight: 400, clientHeight: 100, scrollTop: 0 });
+Object.assign(viewport, { scrollWidth: 5600, clientWidth: 600, scrollLeft: 0 });
 send(turn(3, "n3", "Long?", longAnswer, "speaking", "boot-2"));
 assert.strictEqual(answer(), longAnswer, "the displayed text is the full spoken text");
 runScrollDelay();
 const first = runFrames(10000);
-assert.ok(first.at(-1) > 0 && first.at(-1) < 300, "scrolls gradually");
+assert.ok(first.at(-1) > 0 && first.at(-1) < 5000, "scrolls gradually");
 
 // A repeated snapshot of the same answer must not restart the scroll
 send(turn(4, "n3", "Long?", longAnswer, "completed", "boot-2"));
-assert.strictEqual(viewport.scrollTop, first.at(-1));
+assert.strictEqual(viewport.scrollLeft, first.at(-1));
 assert.strictEqual(timers.filter((timer) => timer && timer.ms === 2500).length, 0);
 
 const rest = runFrames(600000);
-assert.strictEqual(viewport.scrollTop, 300, "reaches the end");
+assert.strictEqual(viewport.scrollLeft, 5000, "reaches the end");
 assert.ok(rest.every((position, i) => i === 0 || position >= rest[i - 1]));
+// Frames are 0.5 s apart, so each step shows the speed: never faster than 120 px/s
+assert.ok(first.every((position, i) => i === 0 || position - first[i - 1] <= 60));
+assert.strictEqual(viewport.scrollTop, undefined, "never scrolls vertically");
 assert.strictEqual(frames.filter(Boolean).length, 0, "stops at the end");
 
-// A new answer starts again from the top, even when its text is identical
+// A new answer starts again from the start, even when its text is identical
 send(turn(6, "n4", "Again?", longAnswer, "speaking", "boot-2"));
-assert.strictEqual(viewport.scrollTop, 0);
+assert.strictEqual(viewport.scrollLeft, 0);
 
 console.log("PASS: kiosk answer auto-scroll");
 

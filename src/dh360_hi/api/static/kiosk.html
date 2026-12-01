@@ -394,14 +394,14 @@
       overflow: hidden;
     }
 
-    /* The answer scrolls vertically inside this area when it is taller than the space. */
+    /* The answer is one line that scrolls horizontally when it is wider than this area. */
     .answer-viewport {
       flex: 1;
       min-height: 0;
       display: flex;
       flex-direction: column;
-      overflow-x: hidden;
-      overflow-y: auto;
+      overflow-x: auto;
+      overflow-y: hidden;
       scrollbar-width: none;
     }
 
@@ -427,11 +427,12 @@
     }
 
     .subtitle-text.robot-speech {
-      /* Auto margins centre a short answer without cutting off the top of a long one. */
+      /* Auto margins centre the line vertically. Its width follows the full text. */
       margin: auto 0;
       flex-shrink: 0;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
+      align-self: flex-start;
+      width: max-content;
+      white-space: nowrap;
       color: #38bdf8;
       font-weight: 600;
     }
@@ -644,12 +645,12 @@
       setTimeout(() => ripple.remove(), 600);
     }
 
-    // Auto-scroll for answers taller than the answer area. The pace follows an estimate
+    // Auto-scroll for answers wider than the answer area. The pace follows an estimate
     // of how long the answer takes to say, kept slow enough to read.
     const SCROLL_START_DELAY_MS = 2500;
     const SPOKEN_WORDS_PER_SECOND = 2.3;
-    const MIN_SCROLL_PX_PER_SECOND = 8;
-    const MAX_SCROLL_PX_PER_SECOND = 40;
+    const MIN_SCROLL_PX_PER_SECOND = 50;
+    const MAX_SCROLL_PX_PER_SECOND = 120;
     let shownAnswerKey = null;
     let scrollTimer = null;
     let scrollFrame = null;
@@ -662,9 +663,9 @@
     function startAnswerScroll() {
       stopAnswerScroll();
       const viewport = document.getElementById("answer-viewport");
-      viewport.scrollTop = 0;
+      viewport.scrollLeft = 0;
       scrollTimer = setTimeout(() => {
-        const distance = viewport.scrollHeight - viewport.clientHeight;
+        const distance = viewport.scrollWidth - viewport.clientWidth;
         if (distance <= 1) return;
         const words = document.getElementById("subtitle-robot").textContent.trim().split(/\s+/).length;
         const readingSeconds = Math.max(1, words / SPOKEN_WORDS_PER_SECOND - 2 * SCROLL_START_DELAY_MS / 1000);
@@ -673,7 +674,7 @@
         const step = (now) => {
           if (startedAt === null) startedAt = now;
           const position = Math.min(distance, (now - startedAt) / 1000 * speed);
-          viewport.scrollTop = position;
+          viewport.scrollLeft = position;
           if (position < distance) scrollFrame = requestAnimationFrame(step);
         };
         scrollFrame = requestAnimationFrame(step);
