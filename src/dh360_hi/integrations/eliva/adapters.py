@@ -1528,9 +1528,27 @@ class ElivaGoogleTTSAdapter(TTSProvider):
             ) from exc
         finally:
             with self._lock:
-                if blocking or self._interrupted:
+                # Only a background player that is still running keeps the adapter "playing".
+                # A flag left set here makes the coordinator ignore the wake word forever.
+                handed_to_speak_fn = self._speak_fn is not None and not blocking
+                if self._interrupted or (
+                    not handed_to_speak_fn and self._current_player_proc is None
+                ):
                     self._is_playing = False
             if blocking or self._interrupted:
+                self._notify_playback_stop()
+
+    def _finish_background_playback(self, proc: subprocess.Popen[bytes], audio: bytes) -> None:
+        """Play audio on a worker thread and clear the playing state when it ends."""
+        try:
+            proc.communicate(input=audio)
+        finally:
+            with self._lock:
+                still_current = self._current_player_proc is proc
+                if still_current:
+                    self._current_player_proc = None
+                    self._is_playing = False
+            if still_current:
                 self._notify_playback_stop()
 
     def _resolve_voice(self, language: SupportedLanguage) -> tuple[str, str]:
@@ -1625,6 +1643,7 @@ class ElivaGoogleTTSAdapter(TTSProvider):
             for player_bin in players:
                 cmd = [player_bin, "-"] if "pw-play" in player_bin else [player_bin, "-q", "-"]
                 proc = None
+                handed_off = False
                 try:
                     proc = subprocess.Popen(
                         cmd,
@@ -1639,9 +1658,10 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                         self._current_player_proc = proc
 
                     if not blocking:
+                        handed_off = True
                         threading.Thread(
-                            target=proc.communicate,
-                            kwargs={"input": audio},
+                            target=self._finish_background_playback,
+                            args=(proc, audio),
                             daemon=True,
                         ).start()
                         return
@@ -1663,7 +1683,7 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                     failure = exc
                 finally:
                     with self._lock:
-                        if self._current_player_proc is proc:
+                        if not handed_off and self._current_player_proc is proc:
                             self._current_player_proc = None
             raise HardwareUnavailableError(
                 message="Audio playback output device failed.",
