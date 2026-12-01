@@ -79,3 +79,13 @@ def test_english_speech_is_not_rewritten() -> None:
     adapter._synthesize_and_stream(client, tts, "I'm KBCON.", adapter.voice_en, "en-US")
     tts.SynthesisInput.assert_called_once_with(text="I'm KBCON.")
     assert split_for_synthesis("I'm KBCON.") == ["I'm KBCON."]
+
+
+def test_app_introductions_and_instructions_use_the_correct_bengali_name() -> None:
+    """Text the app writes itself must not use the letter-spelled form."""
+    from dh360_hi.integrations.eliva.adapters import build_kbcon_system_instruction
+
+    for institution in ("university", "clinic"):
+        prompt = build_kbcon_system_instruction(institution_type=institution, target_language="bn")
+        assert "কেবিকন" in prompt
+        assert "কেবিসিওএন" not in prompt

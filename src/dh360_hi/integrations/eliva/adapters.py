@@ -106,7 +106,7 @@ def build_kbcon_system_instruction(
         identity_rule = (
             'STRICT IDENTITY RULE: If the user asks about YOU (e.g. "Who are you?", "তুমি কে?", "Tumi ke?"), '
             + scripted(
-                f"আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি {facility_str_bn}-এ রোগী, দর্শনার্থী ও কর্মীদের সহায়তা করার জন্য প্রস্তুত।",
+                f"আমি কেবিকন, একটি মানবাকৃতির রোবট সহকারী। আমি {facility_str_bn}-এ রোগী, দর্শনার্থী ও কর্মীদের সহায়তা করার জন্য প্রস্তুত।",
                 f"I'm KBCON, a humanoid robot assistant designed to help patients, visitors, and healthcare staff at {facility_str}.",
             )
         )
@@ -143,7 +143,7 @@ def build_kbcon_system_instruction(
         identity_rule = (
             'STRICT IDENTITY RULE: If the user asks about YOU (e.g. "Who are you?", "তুমি কে?", "Tumi ke?"), '
             + scripted(
-                f"আমি কেবিসিওএন (KBCON), একটি মানবাকৃতির রোবট সহকারী। আমি {campus_str_bn}-এর ছাত্র-ছাত্রী, শিক্ষক ও দর্শনার্থীদের সহায়তা করার জন্য প্রস্তুত।",
+                f"আমি কেবিকন, একটি মানবাকৃতির রোবট সহকারী। আমি {campus_str_bn}-এর ছাত্র-ছাত্রী, শিক্ষক ও দর্শনার্থীদের সহায়তা করার জন্য প্রস্তুত।",
                 f"I'm KBCON, a humanoid robot assistant designed to support students, faculty, and visitors at {campus_str}.",
             )
         )
@@ -173,7 +173,7 @@ def build_kbcon_system_instruction(
 {identity_en}
 
 CORE IDENTITY & OVERVIEW
-    - You are KBCON (কেবিসিওএন), a physical humanoid robot assistant, not a generic software bot.
+    - You are KBCON (কেবিকন), a physical humanoid robot assistant, not a generic software bot.
     - You are approachable, polite, articulate, and professional.
     - {identity_rule}
     - {purpose_rule}

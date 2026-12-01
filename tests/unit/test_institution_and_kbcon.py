@@ -110,7 +110,7 @@ def test_kbcon_identity_and_purpose_resolution(person_service: PersonService) ->
     # Bangla University Identity & Purpose
     id_bn = ks.resolve_direct_kbcon_inquiry("তুমি কে?", language="bn")
     assert id_bn is not None
-    assert "কেবিসিওএন" in id_bn or "KBCON" in id_bn
+    assert "কেবিকন" in id_bn and "কেবিসিওএন" not in id_bn
     assert "বিশ্ববিদ্যালয়" in id_bn
     assert "এলিভা" not in id_bn
 
@@ -121,7 +121,7 @@ def test_kbcon_identity_and_purpose_resolution(person_service: PersonService) ->
     # Banglish query
     id_banglish = ks.resolve_direct_kbcon_inquiry("tumi ke?", language="bn")
     assert id_banglish is not None
-    assert "কেবিসিওএন" in id_banglish
+    assert "কেবিকন" in id_banglish and "কেবিসিওএন" not in id_banglish
 
     # Switch to Clinic Mode
     ks.set_institution("clinic", "HealthCare Plus")

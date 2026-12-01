@@ -284,7 +284,7 @@ def test_language_selection_authoritative_and_explicit_override(
     # Bangla selected: answers in Bangla even if input is in English
     t_bn = coordinator.handle_turn("Who are you?", language="bn")
     assert t_bn.language == "bn"
-    assert "আমি কেবিসিওএন" in t_bn.text
+    assert "আমি কেবিকন" in t_bn.text
 
     # Explicit user override in prompt: selector is Bangla, but user asks "please answer in English"
     t_override = coordinator.handle_turn("তুমি কে? please answer in English", language="bn")
