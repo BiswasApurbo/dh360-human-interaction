@@ -327,8 +327,11 @@ def test_coordinator_interruption_forces_idle_and_cancels_session(mock_coordinat
     assert mock_coordinator.current_state == "idle"
 
 
-def test_coordinator_interruption_during_turn_forces_idle(mock_coordinator):
+def test_coordinator_interruption_during_turn_forces_idle(mock_coordinator, monkeypatch):
     """Verify interrupting during handle_turn forces state to IDLE and prevents LISTENING transition."""
+    # Only the explicit handle_turn below should run. The background listener would race it:
+    # the fake STT answers instantly, so it could run its own turn and interrupt first.
+    monkeypatch.setattr(mock_coordinator, "_start_active_session_worker", lambda: None)
 
     def interrupt_during_speak(text, language="en", blocking=True):
         mock_coordinator.interrupt()
