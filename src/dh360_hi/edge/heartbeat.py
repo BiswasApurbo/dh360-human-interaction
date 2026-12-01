@@ -170,7 +170,12 @@ class EdgeHeartbeatClient:
             except (httpx.RequestError, httpx.TimeoutException) as exc:
                 rejections.append(f"{base_url} ({exc})")
             except Exception as exc:
-                logger.error("Unexpected error in heartbeat transmission to %s: %s", base_url, exc, exc_info=True)
+                logger.error(
+                    "Unexpected error in heartbeat transmission to %s: %s",
+                    base_url,
+                    exc,
+                    exc_info=True,
+                )
 
         if overall_success:
             if self._was_offline:
@@ -182,7 +187,9 @@ class EdgeHeartbeatClient:
             # Synchronize authoritative tenant if provided
             if isinstance(latest_data, dict):
                 remote_tenant = (
-                    latest_data.get("tenantName") or latest_data.get("tenant") or latest_data.get("tenantId")
+                    latest_data.get("tenantName")
+                    or latest_data.get("tenant")
+                    or latest_data.get("tenantId")
                 )
                 if remote_tenant:
                     try:

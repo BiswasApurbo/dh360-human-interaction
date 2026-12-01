@@ -329,6 +329,7 @@ def test_coordinator_interruption_forces_idle_and_cancels_session(mock_coordinat
 
 def test_coordinator_interruption_during_turn_forces_idle(mock_coordinator):
     """Verify interrupting during handle_turn forces state to IDLE and prevents LISTENING transition."""
+
     def interrupt_during_speak(text, language="en", blocking=True):
         mock_coordinator.interrupt()
 
@@ -611,4 +612,3 @@ def test_coordinator_env_override_inactivity_timeout(monkeypatch):
         assert coord_explicit.inactivity_timeout_seconds == 5.0
     finally:
         coord_explicit.close()
-

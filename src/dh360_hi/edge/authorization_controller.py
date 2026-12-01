@@ -235,9 +235,7 @@ class AuthorizationController:
             try:
                 listener(session)
             except Exception as exc:
-                _logger.exception(
-                    "Error in AuthorizationController listener callback: %s", exc
-                )
+                _logger.exception("Error in AuthorizationController listener callback: %s", exc)
 
     def get_current(self) -> AuthorizationSession | None:
         """Return the latest session snapshot (may be ``None``)."""
@@ -267,14 +265,18 @@ class AuthorizationController:
                         )
                         self._session = self._session.complete(AuthorizationStatus.LOST)
                         session_to_notify = self._session
-                if self._session is not None and self._session.is_active:
-                    if self._deadline is not None and now >= self._deadline:
-                        try:
-                            self._session = self._session.complete(AuthorizationStatus.TIMEOUT)
-                            session_to_notify = self._session
-                            _logger.debug("AuthorizationController session timed out")
-                        except Exception as exc:
-                            _logger.exception("Failed to complete session on timeout: %s", exc)
+                if (
+                    self._session is not None
+                    and self._session.is_active
+                    and self._deadline is not None
+                    and now >= self._deadline
+                ):
+                    try:
+                        self._session = self._session.complete(AuthorizationStatus.TIMEOUT)
+                        session_to_notify = self._session
+                        _logger.debug("AuthorizationController session timed out")
+                    except Exception as exc:
+                        _logger.exception("Failed to complete session on timeout: %s", exc)
             current = self._session
 
         if session_to_notify is not None:

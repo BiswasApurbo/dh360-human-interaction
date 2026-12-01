@@ -158,7 +158,9 @@ class SharedMicrophoneCapture:
                         self._active_consumer_queue.get_nowait()
             if self.wake_detector is not None:
                 self.wake_detector.disable()
-        logger.info("SharedMicrophoneCapture: paused capture for speaker playback (half-duplex lock engaged)")
+        logger.info(
+            "SharedMicrophoneCapture: paused capture for speaker playback (half-duplex lock engaged)"
+        )
 
     def resume_after_playback(self) -> None:
         """Resume microphone capture after speaker playback has completely finished.
@@ -173,9 +175,15 @@ class SharedMicrophoneCapture:
                     with contextlib.suppress(Exception):
                         self._active_consumer_queue.get_nowait()
             self._is_playback_active = False
-            if not self._is_muted and not self._is_active_session and self.wake_detector is not None:
+            if (
+                not self._is_muted
+                and not self._is_active_session
+                and self.wake_detector is not None
+            ):
                 self.wake_detector.enable()
-        logger.info("SharedMicrophoneCapture: resumed capture after speaker playback (half-duplex lock released)")
+        logger.info(
+            "SharedMicrophoneCapture: resumed capture after speaker playback (half-duplex lock released)"
+        )
 
     def begin_active_session(self) -> queue.Queue[bytes | None]:
         """Switch pipeline from idle wake detection to active speech recognition.
@@ -214,7 +222,11 @@ class SharedMicrophoneCapture:
                     q.put_nowait(None)
 
             self._pre_roll_buffer.clear()
-            if not self._is_muted and not self._is_playback_active and self.wake_detector is not None:
+            if (
+                not self._is_muted
+                and not self._is_playback_active
+                and self.wake_detector is not None
+            ):
                 self.wake_detector.enable()
 
             logger.info(

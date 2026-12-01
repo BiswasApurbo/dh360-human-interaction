@@ -69,7 +69,9 @@ def _require_person(
     profile = service.get_person(person_id)
     if profile is None:
         raise EntityNotFoundError("person", person_id)
-    if tenant_id and getattr(profile, "tenant_id", None) is not None and getattr(profile, "tenant_id", None) != tenant_id:
+    # Same rule as the persons router: a tenant-scoped request must match exactly, so
+    # records with no tenant are not reachable from any tenant.
+    if tenant_id and getattr(profile, "tenant_id", None) != tenant_id:
         raise EntityNotFoundError("person", person_id)
     consent = getattr(profile, "consent_status", ConsentStatus.GRANTED)
     if consent != ConsentStatus.GRANTED:
@@ -87,7 +89,7 @@ def _require_active_session(
         raise EntityNotFoundError("enrollment_session", person_id)
     if tenant_id:
         profile = service.get_person(person_id)
-        if profile is None or (getattr(profile, "tenant_id", None) is not None and profile.tenant_id != tenant_id):
+        if profile is None or getattr(profile, "tenant_id", None) != tenant_id:
             raise EntityNotFoundError("enrollment_session", person_id)
 
 
@@ -149,14 +151,15 @@ def get_enrollment_preview_frame(
     service = _get_service(request)
     tenant_id = request.headers.get("X-Tenant-ID")
     _require_person(service, person_id, tenant_id=tenant_id)
-    frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(service, "get_latest_enrollment_frame", None)
+    frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(
+        service, "get_latest_enrollment_frame", None
+    )
     frame = frame_getter() if callable(frame_getter) else None
     if frame is None or getattr(frame, "image", None) is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No preview frame available for enrollment session",
         )
-    import cv2
 
     img = frame.image.copy()
     h, w = img.shape[:2]
@@ -240,7 +243,6 @@ async def stream_enrollment_preview(
     _operator: OperatorPrincipal = _enrollment_manage,
 ) -> StreamingResponse:
     """Stream live server camera frames as multipart/x-mixed-replace JPEG stream (15-30 FPS)."""
-    import asyncio
     import cv2
 
     service = _get_service(request)
@@ -254,9 +256,15 @@ async def stream_enrollment_preview(
                 if await request.is_disconnected():
                     break
 
-                frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(service, "get_latest_enrollment_frame", None)
+                frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(
+                    service, "get_latest_enrollment_frame", None
+                )
                 frame = frame_getter() if callable(frame_getter) else None
-                if frame is not None and getattr(frame, "image", None) is not None and frame.frame_id != last_frame_id:
+                if (
+                    frame is not None
+                    and getattr(frame, "image", None) is not None
+                    and frame.frame_id != last_frame_id
+                ):
                     last_frame_id = frame.frame_id
                     img = frame.image.copy()
                     h, w = img.shape[:2]
@@ -286,12 +294,32 @@ async def stream_enrollment_preview(
 
                             cv2.line(img, (rx, ry), (rx + corner_len, ry), color, thickness)
                             cv2.line(img, (rx, ry), (rx, ry + corner_len), color, thickness)
-                            cv2.line(img, (rx + rw, ry), (rx + rw - corner_len, ry), color, thickness)
-                            cv2.line(img, (rx + rw, ry), (rx + rw, ry + corner_len), color, thickness)
-                            cv2.line(img, (rx, ry + rh), (rx + corner_len, ry + rh), color, thickness)
-                            cv2.line(img, (rx, ry + rh), (rx, ry + rh - corner_len), color, thickness)
-                            cv2.line(img, (rx + rw, ry + rh), (rx + rw - corner_len, ry + rh), color, thickness)
-                            cv2.line(img, (rx + rw, ry + rh), (rx + rw, ry + rh - corner_len), color, thickness)
+                            cv2.line(
+                                img, (rx + rw, ry), (rx + rw - corner_len, ry), color, thickness
+                            )
+                            cv2.line(
+                                img, (rx + rw, ry), (rx + rw, ry + corner_len), color, thickness
+                            )
+                            cv2.line(
+                                img, (rx, ry + rh), (rx + corner_len, ry + rh), color, thickness
+                            )
+                            cv2.line(
+                                img, (rx, ry + rh), (rx, ry + rh - corner_len), color, thickness
+                            )
+                            cv2.line(
+                                img,
+                                (rx + rw, ry + rh),
+                                (rx + rw - corner_len, ry + rh),
+                                color,
+                                thickness,
+                            )
+                            cv2.line(
+                                img,
+                                (rx + rw, ry + rh),
+                                (rx + rw, ry + rh - corner_len),
+                                color,
+                                thickness,
+                            )
 
                             stage = (progress.current_direction or "front").upper()
                             tag = f"FACE DETECTED [{stage}]"
@@ -322,7 +350,9 @@ async def stream_enrollment_preview(
                         ).encode("ascii")
                         chunk = header + encoded.tobytes() + b"\r\n"
                         yield chunk
-                await asyncio.sleep(0.005)  # Responsive check for next captured frame (low-latency 5ms tick)
+                await asyncio.sleep(
+                    0.005
+                )  # Responsive check for next captured frame (low-latency 5ms tick)
         except asyncio.CancelledError:
             pass
 

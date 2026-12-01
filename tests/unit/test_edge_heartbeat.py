@@ -116,4 +116,3 @@ async def test_send_heartbeat_multi_url_broadcast():
 
     assert success is True
     assert mock_http.post.call_count == 2
-

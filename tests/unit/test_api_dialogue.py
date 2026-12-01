@@ -516,24 +516,25 @@ def test_dialogue_browser_voice_stream_success(
 
     fake_audio = base64.b64encode(b"RIFFdummydata").decode("ascii")
 
-    with mock.patch(
-        "dh360_hi.api.routers.dialogue.transcribe_audio_payload",
-        return_value="রোবট কথা শুনছে",
+    with (
+        mock.patch(
+            "dh360_hi.api.routers.dialogue.transcribe_audio_payload",
+            return_value="রোবট কথা শুনছে",
+        ),
+        TestClient(app) as client,
     ):
-        with TestClient(app) as client:
-            resp = client.post(
-                "/dialogue/turn/browser-voice-stream",
-                headers={"Authorization": f"Bearer {token}"},
-                json={
-                    "audio_base64": fake_audio,
-                    "mime_type": "audio/webm",
-                    "language": "bn",
-                },
-            )
-            assert resp.status_code == 200
-            assert "text/event-stream" in resp.headers["content-type"]
-            body = resp.text
-            assert "event: user_transcribed" in body
-            assert "রোবট কথা শুনছে" in body
-            assert "event: done" in body
-
+        resp = client.post(
+            "/dialogue/turn/browser-voice-stream",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "audio_base64": fake_audio,
+                "mime_type": "audio/webm",
+                "language": "bn",
+            },
+        )
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers["content-type"]
+        body = resp.text
+        assert "event: user_transcribed" in body
+        assert "রোবট কথা শুনছে" in body
+        assert "event: done" in body

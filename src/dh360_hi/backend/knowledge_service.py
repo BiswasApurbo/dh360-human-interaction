@@ -801,9 +801,8 @@ class KnowledgeService:
                             row_tenant = (row.get("tenant_id") or "").strip() or None
                             row_robot = (row.get("robot_id") or "").strip() or None
                             row_mode = (
-                                (row.get("mode_id") or row.get("knowledge_mode_id") or "").strip()
-                                or None
-                            )
+                                row.get("mode_id") or row.get("knowledge_mode_id") or ""
+                            ).strip() or None
 
                             if ((q_en and a_en) or (q_bn and a_bn)) and (
                                 (row_mode and row_mode == self._active_mode_id)
@@ -1590,7 +1589,11 @@ class KnowledgeService:
         )
         if public_facts:
             inst_note = f" ({self._institution_name})" if self._institution_name else ""
-            header = f"প্রাতিষ্ঠানিক তথ্য:{inst_note}" if language == "bn" else f"Institutional Facts:{inst_note}"
+            header = (
+                f"প্রাতিষ্ঠানিক তথ্য:{inst_note}"
+                if language == "bn"
+                else f"Institutional Facts:{inst_note}"
+            )
             context_blocks.append(f"{header}\n" + "\n---\n".join(public_facts))
 
         # 2. Privileged context (only if explicitly authorized and relevant)

@@ -786,7 +786,9 @@ async def update_knowledge_mode(
         name=new_name,
         short_name=new_short,
         category=new_cat,
-        description=payload.description.strip() if payload.description is not None else existing.description,
+        description=payload.description.strip()
+        if payload.description is not None
+        else existing.description,
         location=payload.location.strip() if payload.location is not None else existing.location,
         status=payload.status.strip().lower() if payload.status is not None else existing.status,
         is_builtin=existing.is_builtin,
@@ -1005,10 +1007,18 @@ async def update_mode_item(
     updated_item = KnowledgeItemRecord(
         item_id=existing.item_id,
         mode_id=existing.mode_id,
-        question_en=payload.question_en.strip() if payload.question_en is not None else existing.question_en,
-        answer_en=payload.answer_en.strip() if payload.answer_en is not None else existing.answer_en,
-        question_bn=payload.question_bn.strip() if payload.question_bn is not None else existing.question_bn,
-        answer_bn=payload.answer_bn.strip() if payload.answer_bn is not None else existing.answer_bn,
+        question_en=payload.question_en.strip()
+        if payload.question_en is not None
+        else existing.question_en,
+        answer_en=payload.answer_en.strip()
+        if payload.answer_en is not None
+        else existing.answer_en,
+        question_bn=payload.question_bn.strip()
+        if payload.question_bn is not None
+        else existing.question_bn,
+        answer_bn=payload.answer_bn.strip()
+        if payload.answer_bn is not None
+        else existing.answer_bn,
         category=payload.category.strip() if payload.category is not None else existing.category,
         tenant_id=existing.tenant_id,
         robot_id=existing.robot_id,
