@@ -1,4 +1,4 @@
-"""Bangla pronunciation: spoken text is adjusted without changing the displayed answer."""
+"""Bangla and brand pronunciation: spoken text is adjusted without changing the displayed answer."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from dh360_hi.integrations.eliva.adapters import (
     MAX_BANGLA_SENTENCE_CHARS,
     ElivaGoogleTTSAdapter,
     prepare_bangla_speech,
-    split_for_synthesis,
+    prepare_english_speech,
 )
 
 
@@ -72,13 +72,45 @@ def test_default_bangla_voice_is_natural_and_speech_uses_prepared_text(monkeypat
     assert shown == "আমি কেবিসিওএন (KBCON)।"
 
 
-def test_english_speech_is_not_rewritten() -> None:
+@pytest.mark.parametrize(
+    ("written", "spoken"),
+    [
+        ("I'm KBCON, a humanoid robot assistant.", "I'm KB Khan, a humanoid robot assistant."),
+        ("KBCon, kbcon, KB CON and KB-CON.", "KB Khan, KB Khan, KB Khan and KB Khan."),
+        ("KBCON's job is to help. Ask KBCON.", "KB Khan's job is to help. Ask KB Khan."),
+        ("I am KBCON (কেবিকন).", "I am KB Khan."),
+        ("I am KBCON (KBCON).", "I am KB Khan."),
+    ],
+)
+def test_english_speech_says_the_brand_as_one_name(written: str, spoken: str) -> None:
+    assert prepare_english_speech(written) == spoken
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "EWU offers CSE, BBA and IT. The ICU is open 24/7.",
+        "Visit kbcon.vercel.app or email info@kbcon.example.",
+        "MKBCONX is a different word.",
+        "Say hey KB to start.",
+        "The Bengali name is কেবিকন.",
+    ],
+)
+def test_other_english_text_is_spoken_exactly_as_written(text: str) -> None:
+    assert prepare_english_speech(text) == text
+
+
+def test_english_voice_receives_the_alias_and_the_displayed_answer_is_unchanged() -> None:
     client, tts = MagicMock(), MagicMock()
     adapter = ElivaGoogleTTSAdapter(client=client)
     adapter._play_audio = MagicMock()  # type: ignore[method-assign]
-    adapter._synthesize_and_stream(client, tts, "I'm KBCON.", adapter.voice_en, "en-US")
-    tts.SynthesisInput.assert_called_once_with(text="I'm KBCON.")
-    assert split_for_synthesis("I'm KBCON.") == ["I'm KBCON."]
+    shown = "I'm KBCON."
+
+    voice, locale = adapter._resolve_voice("en")
+    adapter._synthesize_and_stream(client, tts, shown, voice, locale)
+
+    tts.SynthesisInput.assert_called_once_with(text="I'm KB Khan.")
+    assert shown == "I'm KBCON."
 
 
 def test_app_introductions_and_instructions_use_the_correct_bengali_name() -> None:

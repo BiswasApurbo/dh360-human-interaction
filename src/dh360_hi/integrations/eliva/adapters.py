@@ -1326,6 +1326,22 @@ _BRAND_WITH_ECHO = re.compile(rf"{_BRAND_ANY}\s*\(\s*{_BRAND_ANY}\s*\)")
 _BRAND_MISPRONOUNCED = re.compile(rf"কেবিসিওএন|{_BRAND_LATIN}")
 
 
+# Left as written, the English voice spells the name out as five separate letters.
+ENGLISH_BRAND_SPEECH = "KB Khan"
+_BRAND_LATIN_ONLY = re.compile(_BRAND_LATIN)
+
+
+def prepare_english_speech(text: str) -> str:
+    """Say the robot's name as one name in English; the displayed answer is never changed."""
+    spoken = _BRAND_WITH_ECHO.sub(
+        lambda match: (
+            ENGLISH_BRAND_SPEECH if _BRAND_LATIN_ONLY.search(match.group()) else match.group()
+        ),
+        text,
+    )
+    return _BRAND_LATIN_ONLY.sub(ENGLISH_BRAND_SPEECH, spoken)
+
+
 def _break_long_sentence(sentence: str, limit: int) -> str:
     """Add sentence breaks, preferring commas, so no spoken sentence exceeds the limit."""
     pieces: list[str] = []
@@ -1653,7 +1669,12 @@ class ElivaGoogleTTSAdapter(TTSProvider):
             sample_rate_hertz=24000,
         )
 
-        spoken_text = prepare_bangla_speech(text) if api_lang.lower().startswith("bn") else text
+        if api_lang.lower().startswith("bn"):
+            spoken_text = prepare_bangla_speech(text)
+        elif api_lang.lower().startswith("en"):
+            spoken_text = prepare_english_speech(text)
+        else:
+            spoken_text = text
         chunks = split_for_synthesis(spoken_text)
         audio_parts: list[bytes] = []
         for chunk in chunks:
