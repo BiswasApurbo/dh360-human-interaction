@@ -10,6 +10,8 @@ import { auth } from "@/lib/firebase";
 import { useRole } from "@/features/auth/use-role";
 import { useAdmins } from "@/features/admins/use-admins";
 import type { RobotRow, RobotCategory } from "./use-robots";
+import { getAllowedModes, getModeName, roleSettingsUpdate } from "./robot-settings";
+import { useKnowledgeModes } from "@/features/knowledge-base/use-knowledge-modes";
 
 export function RobotConfigForm({
   robot,
@@ -22,12 +24,23 @@ export function RobotConfigForm({
   const { role } = useRole();
   const isSuper = role === "superAdmin";
   const { admins } = useAdmins(isSuper);
+  const { modes } = useKnowledgeModes();
   const c = robot.config;
 
   // Authoritative robot category ("institution" | "healthcare")
   const [category, setCategory] = useState<RobotCategory>(
     robot.category || (robot.mode === "healthcare" ? "healthcare" : "institution")
   );
+
+  // Institution knowledge mode (owning Admin only)
+  const [knowledgeModeId, setKnowledgeModeId] = useState<string>(robot.knowledgeModeId ?? "");
+  const modeOptions = getAllowedModes(category, modes);
+
+  // A mode from the other category cannot be kept; returning restores the stored one.
+  const changeCategory = (next: RobotCategory) => {
+    setCategory(next);
+    setKnowledgeModeId(next === robot.category ? (robot.knowledgeModeId ?? "") : "");
+  };
 
   // Authoritative admin assignment
   const [assignedAdminId, setAssignedAdminId] = useState<string>(
@@ -80,10 +93,10 @@ export function RobotConfigForm({
         },
       };
 
-      if (isSuper) {
-        payload.category = category;
-        payload.adminId = assignedAdminId.trim() ? assignedAdminId.trim() : null;
-      }
+      Object.assign(
+        payload,
+        roleSettingsUpdate(isSuper, robot, { category, assignedAdminId, knowledgeModeId }),
+      );
 
       const res = await fetch("/api/admin/robots", {
         method: "PATCH",
@@ -133,19 +146,13 @@ export function RobotConfigForm({
       <div className="grid gap-4 sm:grid-cols-2">
         {/* Authoritative Robot Category */}
         <div className="space-y-1.5">
-          <div className="flex justify-between items-center">
-            <Label htmlFor="cfg-category" className="text-sky-950 font-semibold text-xs">
-              Category
-            </Label>
-            {!isSuper && (
-              <span className="text-[10px] text-amber-700">Read-only</span>
-            )}
-          </div>
+          <Label htmlFor="cfg-category" className="text-sky-950 font-semibold text-xs">
+            Category
+          </Label>
           <select
             id="cfg-category"
             value={category}
-            disabled={!isSuper}
-            onChange={(e) => setCategory(e.target.value as RobotCategory)}
+            onChange={(e) => changeCategory(e.target.value as RobotCategory)}
             className="h-10 w-full rounded-xl border border-sky-200 bg-white px-3 text-sm font-medium text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 disabled:bg-slate-50 transition-all cursor-pointer"
           >
             <option value="institution">Institution (University)</option>
@@ -157,6 +164,34 @@ export function RobotConfigForm({
               : "Institution category allows university knowledge modes and educational interactions."}
           </p>
         </div>
+
+        {/* Knowledge Mode (Admin only; Super Admin is not authorized) */}
+        {role === "admin" && (
+          <div className="space-y-1.5">
+            <Label htmlFor="cfg-mode" className="text-sky-950 font-semibold text-xs">
+              Knowledge Mode
+            </Label>
+            <select
+              id="cfg-mode"
+              value={knowledgeModeId}
+              onChange={(e) => setKnowledgeModeId(e.target.value)}
+              className="h-10 w-full rounded-xl border border-sky-200 bg-white px-3 text-sm font-medium text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-all cursor-pointer"
+            >
+              <option value="">Default (None)</option>
+              {knowledgeModeId && !modeOptions.some((m) => m.id === knowledgeModeId) && (
+                <option value={knowledgeModeId}>{getModeName(knowledgeModeId, modes)}</option>
+              )}
+              {modeOptions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-sky-700/80">
+              Changing the category clears a knowledge mode that no longer matches.
+            </p>
+          </div>
+        )}
 
         {/* Assigned Admin Owner (Superadmin only) */}
         {isSuper && (
