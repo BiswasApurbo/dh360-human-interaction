@@ -51,7 +51,7 @@ def _render_auth_hud(img: Any, session: Any) -> None:
     tag_color = (200, 200, 200)
     if session is not None:
         status_val = getattr(session, "status", None)
-        status_name = status_val.value if hasattr(status_val, "value") else str(status_val)
+        status_name = str(getattr(status_val, "value", status_val))
         if status_name in ("active", "searching"):
             status_str = "SEARCHING FOR FACE"
             tag_color = (248, 189, 56)
@@ -120,7 +120,9 @@ def get_authorization_preview_frame(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Application service is not initialized",
         )
-    frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(service, "get_latest_enrollment_frame", None)
+    frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(
+        service, "get_latest_enrollment_frame", None
+    )
     frame = frame_getter() if callable(frame_getter) else None
     if frame is None or getattr(frame, "image", None) is None:
         raise HTTPException(
@@ -206,6 +208,7 @@ async def stream_authorization_preview(
             detail="Application service is not initialized",
         )
     import asyncio
+
     import cv2
 
     controller = getattr(request.app.state, "authorization_controller", None)
@@ -216,9 +219,15 @@ async def stream_authorization_preview(
             while True:
                 if await request.is_disconnected():
                     break
-                frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(service, "get_latest_enrollment_frame", None)
+                frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(
+                    service, "get_latest_enrollment_frame", None
+                )
                 frame = frame_getter() if callable(frame_getter) else None
-                if frame is not None and getattr(frame, "image", None) is not None and frame.frame_id != last_frame_id:
+                if (
+                    frame is not None
+                    and getattr(frame, "image", None) is not None
+                    and frame.frame_id != last_frame_id
+                ):
                     last_frame_id = frame.frame_id
                     img = frame.image.copy()
                     h, w = img.shape[:2]
@@ -242,7 +251,9 @@ async def stream_authorization_preview(
                         ).encode("ascii")
                         chunk = header + encoded.tobytes() + b"\r\n"
                         yield chunk
-                await asyncio.sleep(0.005)  # Responsive check for next captured frame (low-latency 5ms tick)
+                await asyncio.sleep(
+                    0.005
+                )  # Responsive check for next captured frame (low-latency 5ms tick)
         except asyncio.CancelledError:
             pass
 

@@ -289,7 +289,9 @@ class ElivaGeminiAdapter(LLMProvider):
             return {
                 "provider": "openai",
                 "api_key": openai_key,
-                "base_url": (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/"),
+                "base_url": (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip(
+                    "/"
+                ),
                 "model": os.getenv("OPENAI_MODEL") or "gpt-4o-mini",
             }
 
@@ -299,7 +301,9 @@ class ElivaGeminiAdapter(LLMProvider):
             return {
                 "provider": "groq",
                 "api_key": groq_key,
-                "base_url": (os.getenv("GROQ_BASE_URL") or "https://api.groq.com/openai/v1").rstrip("/"),
+                "base_url": (os.getenv("GROQ_BASE_URL") or "https://api.groq.com/openai/v1").rstrip(
+                    "/"
+                ),
                 "model": os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile",
             }
 
@@ -487,29 +491,27 @@ class ElivaGeminiAdapter(LLMProvider):
                 httpx.Client(timeout=20.0) as http_client,
                 http_client.stream("POST", url, headers=headers, json=payload) as resp,
             ):
-                    if resp.status_code in (402, 429):
-                        raise ProviderQuotaExhaustedError(
-                            message=f"{config['provider']} quota or credits exhausted.",
-                            provider_name=config["provider"],
-                            status_code=resp.status_code,
-                        )
-                    resp.raise_for_status()
-                    for line in resp.iter_lines():
-                        line = line.strip()
-                        if not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                            token = (
-                                chunk.get("choices", [{}])[0].get("delta", {}).get("content", "")
-                            )
-                            if token:
-                                yield token
-                        except Exception:
-                            continue
+                if resp.status_code in (402, 429):
+                    raise ProviderQuotaExhaustedError(
+                        message=f"{config['provider']} quota or credits exhausted.",
+                        provider_name=config["provider"],
+                        status_code=resp.status_code,
+                    )
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                        token = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                        if token:
+                            yield token
+                    except Exception:
+                        continue
         except (
             LLMProviderError,
             ProviderTimeoutError,
@@ -1321,7 +1323,9 @@ class ElivaGoogleTTSAdapter(TTSProvider):
 
     def _notify_playback_stop(self) -> None:
         """Resume capture and clear buffers after audio playback has completely finished or aborted."""
-        if self._shared_capture is not None and hasattr(self._shared_capture, "resume_after_playback"):
+        if self._shared_capture is not None and hasattr(
+            self._shared_capture, "resume_after_playback"
+        ):
             with contextlib.suppress(Exception):
                 self._shared_capture.resume_after_playback()
         if self._on_playback_stop is not None:

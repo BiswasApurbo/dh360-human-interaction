@@ -431,11 +431,13 @@ async def patch_robot(
             # Clear incompatible existing knowledgeModeId
             curr_data = doc_snap.to_dict() or {}
             curr_k_mode = curr_data.get("knowledgeModeId") or curr_data.get("knowledge_mode_id")
-            if curr_k_mode and "knowledgeModeId" not in payload:
-                if raw_cat == "institution" and str(curr_k_mode).startswith("hosp-"):
-                    updates["knowledgeModeId"] = None
-                elif raw_cat == "healthcare" and str(curr_k_mode).startswith("univ-"):
-                    updates["knowledgeModeId"] = None
+            incompatible_prefix = "hosp-" if raw_cat == "institution" else "univ-"
+            if (
+                curr_k_mode
+                and "knowledgeModeId" not in payload
+                and str(curr_k_mode).startswith(incompatible_prefix)
+            ):
+                updates["knowledgeModeId"] = None
 
     if "knowledgeModeId" in payload:
         updates["knowledgeModeId"] = payload["knowledgeModeId"]
@@ -452,6 +454,7 @@ async def patch_robot(
     # Invalidate/refresh local registry cache if this is the active robot
     try:
         from dh360_hi.backend.robot_registry import RobotRegistry
+
         registry = RobotRegistry.get_instance()
         if registry.resolve_local_robot_id() == robot_id:
             registry.resolve_authoritative_config(robot_id)
@@ -532,6 +535,7 @@ async def delete_robot(
     # 5. Invalidate local registry cache if this robot was active
     try:
         from dh360_hi.backend.robot_registry import RobotRegistry
+
         registry = RobotRegistry.get_instance()
         if registry.resolve_local_robot_id() == robot_id:
             registry.resolve_authoritative_config("UNPROVISIONED")
@@ -587,9 +591,12 @@ async def reset_admin_password(
                 detail="User has no email address",
             )
 
-        dashboard_url = os.environ.get(
-            "KBCON_CENTRAL_URL", "https://kbcon-dashboard-client.vercel.app"
-        ).split(",")[0].strip().rstrip("/")
+        dashboard_url = (
+            os.environ.get("KBCON_CENTRAL_URL", "https://kbcon-dashboard-client.vercel.app")
+            .split(",")[0]
+            .strip()
+            .rstrip("/")
+        )
         action_url = f"{dashboard_url}/auth/action"
 
         link = auth_module.generate_password_reset_link(

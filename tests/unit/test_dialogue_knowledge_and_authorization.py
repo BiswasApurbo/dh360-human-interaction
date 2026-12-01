@@ -16,6 +16,7 @@ Covers:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -131,10 +132,18 @@ def test_general_question_without_csv_match_receives_generated_answer() -> None:
     assert "I do not have that information yet" not in response
 
 
-def test_company_question_uses_relevant_csv_context() -> None:
+def test_company_question_uses_relevant_csv_context(tmp_path: Path) -> None:
     """Requirement 2: Robotech Valley / company questions supply relevant CSV context."""
-    person_svc = mock.MagicMock()
-    ks = KnowledgeService(person_service=person_svc)
+    # A dedicated CSV and no repository keep this independent of the packaged seed data
+    # and of any runtime knowledge file on the machine running the tests.
+    csv_path = tmp_path / "knowledge.csv"
+    csv_path.write_text(
+        "id,Question (English),Answer (English),প্রশ্ন (বাংলা),উত্তর (বাংলা),Institution Type\n"
+        "company-1,What kind of company is Robotech Valley?,Robotech Valley is a robotics company.,"
+        "Robotech Valley কি ধরনের প্রতিষ্ঠান?,রোবোটেক ভ্যালি একটি রোবোটিক্স প্রতিষ্ঠান।,university\n",
+        encoding="utf-8",
+    )
+    ks = KnowledgeService(csv_path=csv_path)
 
     # Query matching knowledge.csv entries
     context = ks.build_knowledge_context(

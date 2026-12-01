@@ -33,7 +33,9 @@ class KioskStateResponse(BaseModel):
     name: str = Field(..., description="Configured robot display name")
     language: str = Field(..., description="Configured authoritative response language (bn or en)")
     mode: str = Field(..., description="Operational domain mode (education or healthcare)")
-    category: str = Field("institution", description="Robot operational category (institution or healthcare)")
+    category: str = Field(
+        "institution", description="Robot operational category (institution or healthcare)"
+    )
     tenant_id: str | None = Field(None, description="Owning tenant/company identifier")
     state: str = Field(
         ...,
@@ -102,7 +104,13 @@ def _get_current_kiosk_state(request: Request) -> dict[str, Any]:
 
     if active_robot.robot_id == "UNPROVISIONED":
         kiosk_name = "Unprovisioned Robot"
-    elif active_robot.name and active_robot.name not in ("KB", "KBCON Humanoid", f"KBCON {active_robot.robot_id}", "কেবিকন", "KBCON"):
+    elif active_robot.name and active_robot.name not in (
+        "KB",
+        "KBCON Humanoid",
+        f"KBCON {active_robot.robot_id}",
+        "কেবিকন",
+        "KBCON",
+    ):
         kiosk_name = active_robot.name
     elif active_robot.language == "en":
         kiosk_name = "KBCON"

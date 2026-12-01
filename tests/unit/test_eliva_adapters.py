@@ -226,7 +226,6 @@ def test_gemini_no_shared_state_between_sessions() -> None:
 def test_gemini_fallback_api_key_sequence(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify that if primary key hits 402/QUOTA, fallback key is attempted."""
     from unittest.mock import MagicMock
-    from dh360_hi.contracts.errors import ProviderQuotaExhaustedError
 
     monkeypatch.setenv("GEMINI_API_KEY", "primary-key")
     monkeypatch.setenv("GEMINI_FALLBACK_API_KEY", "backup-key")
@@ -271,16 +270,21 @@ def test_gemini_fails_over_to_alternative_provider(monkeypatch: pytest.MonkeyPat
     adapter._clients["depleted-key"] = mock_client
 
     # Mock _generate_openai_compatible
-    adapter._generate_openai_compatible = MagicMock(return_value="Response from alternative provider")
+    adapter._generate_openai_compatible = MagicMock(
+        return_value="Response from alternative provider"
+    )
 
     result = adapter.generate_response("What is AI?", "", "en")
     assert result == "Response from alternative provider"
     adapter._generate_openai_compatible.assert_called_once()
 
 
-def test_gemini_quota_exhausted_raises_typed_error_when_no_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gemini_quota_exhausted_raises_typed_error_when_no_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify ProviderQuotaExhaustedError is raised when quota exhausted and no fallback is configured."""
     from unittest.mock import MagicMock
+
     from dh360_hi.contracts.errors import ProviderQuotaExhaustedError
 
     monkeypatch.setenv("GEMINI_API_KEY", "depleted-key")

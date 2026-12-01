@@ -24,7 +24,6 @@ import pytest
 from dh360_hi.api.routers import enrollment as enrollment_router
 from dh360_hi.api.security import OperatorPrincipal, OperatorScope
 from dh360_hi.backend.database import DatabaseManager
-from dh360_hi.backend.exceptions import ValidationError
 from dh360_hi.backend.models import ConsentStatus, PersonStatus
 from dh360_hi.backend.person_service import PersonService
 from dh360_hi.backend.repository import SQLitePersonRepository
@@ -32,7 +31,6 @@ from dh360_hi.contracts.dto import EnrollmentProgressDTO
 from dh360_hi.contracts.errors import ConflictAppError
 from dh360_hi.vision.aligner import AlignmentResult, BaseFaceAligner
 from dh360_hi.vision.detector import BaseFaceDetector, DetectionResult, FaceDetection, FaceLandmarks
-from dh360_hi.vision.tracker import TrackedFace
 from dh360_hi.vision.embedder import (
     BaseFaceEmbedder,
     EmbeddingResult,
@@ -42,7 +40,6 @@ from dh360_hi.vision.embedder import (
 from dh360_hi.vision.enrollment import (
     EnrollmentConfig,
     EnrollmentMode,
-    EnrollmentState,
     FaceEnrollmentController,
     SampleRejectionReason,
 )
@@ -53,7 +50,7 @@ from dh360_hi.vision.quality_gate import (
     FaceQualityResult,
     FaceQualityThresholds,
 )
-from dh360_hi.vision.recognition import GalleryEntry, InMemoryGallery
+from dh360_hi.vision.tracker import TrackedFace
 
 
 class MockDetector(BaseFaceDetector):
@@ -76,7 +73,9 @@ class MockDetector(BaseFaceDetector):
             confidence=self._confidence,
             landmarks=landmarks,
         )
-        return DetectionResult(detections=[det], frame_id=fid, latency_ms=1.0, input_size=(640, 480))
+        return DetectionResult(
+            detections=[det], frame_id=fid, latency_ms=1.0, input_size=(640, 480)
+        )
 
     @property
     def input_size(self):
@@ -510,9 +509,12 @@ def test_scenario_9_database_inconsistency_detected(test_setup):
     _, repo, svc, alice, bob, alice_vec, _ = test_setup
 
     # Insert an empty / corrupt embedding vector into database
-    repo.add_embeddings([
-        # Direct raw invalid entry
-    ])
+    repo.add_embeddings(
+        [
+            # Direct raw invalid entry
+        ]
+    )
+
     # The gallery loader skips corrupt embeddings with warnings, but if repository raises
     # on get_all_embeddings, it fails closed.
     class CorruptRepo(SQLitePersonRepository):
@@ -706,19 +708,22 @@ def test_scenario_13_conflict_fields_cleared_on_non_conflicting_frames(test_setu
     ctrl.start_session(bob.person_id)
 
     # Frame 1: Conflict with Alice
-    prog1 = ctrl.process_frame(Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=1, timestamp=1.0))
+    prog1 = ctrl.process_frame(
+        Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=1, timestamp=1.0)
+    )
     assert prog1.last_rejection_reason == SampleRejectionReason.IDENTITY_CONFLICT
     assert prog1.conflict_person_id == alice.person_id
 
     # Frame 2: Switch to distinct face (no conflict)
     embedder.set_vector(distinct_vec)
-    prog2 = ctrl.process_frame(Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=2, timestamp=2.0))
+    prog2 = ctrl.process_frame(
+        Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), frame_id=2, timestamp=2.0)
+    )
     assert prog2.last_rejection_reason is None
     assert prog2.conflict_person_id is None
     assert prog2.conflict_display_name is None
     assert prog2.conflict_similarity is None
     assert prog2.samples_collected == 1
-
 
 
 # ---------------------------------------------------------------------------
@@ -751,8 +756,9 @@ def _call_router(endpoint, ctrl, scopes):
     request.app.state.service = service
     request.headers = {}
     operator = OperatorPrincipal(scopes=frozenset(scopes))
-    with patch.object(enrollment_router, "_require_active_session"), patch.object(
-        enrollment_router, "_get_service", return_value=service
+    with (
+        patch.object(enrollment_router, "_require_active_session"),
+        patch.object(enrollment_router, "_get_service", return_value=service),
     ):
         if endpoint == "step":
             return enrollment_router.step_enrollment_session("p", request, operator)
@@ -823,9 +829,11 @@ def test_commit_conflict_error_body_is_structured_and_redacted(can_read):
     if can_read:
         scopes.append(OperatorScope.PERSONS_READ)
 
-    with patch.object(enrollment_router, "_require_active_session"), patch.object(
-        enrollment_router, "_get_service", return_value=service
-    ), pytest.raises(ConflictAppError) as raised:
+    with (
+        patch.object(enrollment_router, "_require_active_session"),
+        patch.object(enrollment_router, "_get_service", return_value=service),
+        pytest.raises(ConflictAppError) as raised,
+    ):
         enrollment_router.commit_enrollment_session(
             "p", request, OperatorPrincipal(scopes=frozenset(scopes))
         )

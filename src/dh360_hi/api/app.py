@@ -128,6 +128,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if os.environ.get("DISABLE_EDGE_HEARTBEAT") != "1" and not getattr(
         app.state, "_test_mode", False
     ):
+
         def _on_hb_config(synced_data: dict[str, Any]) -> None:
             try:
                 from dh360_hi.backend.robot_registry import RobotRecord, RobotRegistry

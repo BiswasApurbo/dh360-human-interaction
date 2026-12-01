@@ -960,6 +960,7 @@ class SQLitePersonRepository(BasePersonRepository):
 
     def count_knowledge_items(self, mode_id: str | None = None) -> int:
         """Count knowledge items in a mode or overall."""
+        params: tuple[str, ...]
         if mode_id:
             sql = "SELECT COUNT(*) FROM knowledge_items WHERE mode_id = ?;"
             params = (mode_id,)
@@ -1001,4 +1002,3 @@ class SQLitePersonRepository(BasePersonRepository):
                     self.create_knowledge_item(item)
                 except Exception:
                     pass
-
