@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -116,6 +117,9 @@ class SFaceEmbedder(BaseFaceEmbedder):
         self._input_size = (112, 112)
         self._dimension = 128
 
+        # cv2.FaceRecognizerSF is not thread-safe, and one embedder is shared by the
+        # enrollment request threads and the background recognition worker.
+        self._inference_lock = threading.Lock()
         self._recognizer = cv2.FaceRecognizerSF.create(
             str(self._path),
             "",
@@ -182,9 +186,12 @@ class SFaceEmbedder(BaseFaceEmbedder):
         elif img.shape[2] == 4:
             img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 
-        t_start = time.perf_counter()
-        raw_feat = self._recognizer.feature(img)
-        latency_ms = (time.perf_counter() - t_start) * 1000.0
+        with self._inference_lock:
+            t_start = time.perf_counter()
+            # feature() may return a view of the network's output buffer, so copy it
+            # before another thread can run inference and overwrite it.
+            raw_feat = np.array(self._recognizer.feature(img), copy=True)
+            latency_ms = (time.perf_counter() - t_start) * 1000.0
 
         normalized = normalize_l2(raw_feat)
 
