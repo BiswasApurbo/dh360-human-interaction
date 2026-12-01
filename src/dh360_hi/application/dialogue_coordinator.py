@@ -1328,9 +1328,12 @@ class DialogueCoordinator:
                 )
 
             # 5. Revalidate after LLM generation before TTS / committing (Fix F-01 & Fix F-02)
-            # A public turn (nobody identified, no private context) cannot leak anything when
-            # face tracking starts, ends or changes, so its answer is still delivered.
-            is_private_turn = was_privileged or originating_person_id is not None
+            # A turn is private only if it was authorized for personal context or its history
+            # already holds some. Recognising a face grants neither, so a public answer is
+            # still delivered when face tracking starts, ends or changes.
+            is_private_turn = was_privileged or any(
+                turn.metadata.get("is_privileged") for turn in history_snapshot
+            )
             with self._state_lock:
                 # Check 1: Did the session terminate or get replaced?
                 session_alive = (

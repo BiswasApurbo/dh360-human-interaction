@@ -479,3 +479,57 @@ def test_config_cache_is_never_observed_half_written(tmp_path, monkeypatch) -> N
     stop.set()
     reader.join()
     assert not bad
+
+
+def _recognised_but_unauthorized(coord, history=()) -> None:
+    """The camera recognised the speaker; recognition alone grants no private access."""
+    from dh360_hi.contracts.dialogue import DialogueSessionState
+
+    state = DialogueSessionState(
+        session_id="recognised", person_id="p-1", display_name="Visitor", is_authorized=False
+    )
+    for turn in history:
+        state.add_turn(turn)
+    with coord._state_lock:
+        coord._session_state = state
+
+
+def _end_session(coord) -> None:
+    with coord._state_lock:
+        coord._session_state = None
+
+
+@pytest.mark.parametrize("change", [_end_session, _face_session_changes])
+def test_recognised_speakers_public_answer_survives_face_session_change(registry, change) -> None:
+    tts, llm = FakeTTS(), FakeLLM()
+    coord = _coordinator(FakeSTT([]), tts, llm)
+    _recognised_but_unauthorized(coord)
+    llm.during_generation = lambda: change(coord)
+    tts.during_speak = lambda: coord._abort_private_speech()
+    try:
+        turn = coord.handle_turn(user_text="What is a robot?", blocking_tts=True)
+        assert "error" not in turn.metadata
+        assert tts.spoken == [(turn.text, "bn")]
+        assert tts.interrupts == 0
+        assert coord.current_state == "listening"
+    finally:
+        tts.during_speak = None
+        coord.close()
+
+
+def test_answer_drawing_on_private_history_is_still_withheld(registry) -> None:
+    from dh360_hi.contracts.dialogue import DialogueTurn
+
+    private = DialogueTurn(
+        role="model", text="গোপন তথ্য", language="bn", metadata={"is_privileged": True}
+    )
+    tts, llm = FakeTTS(), FakeLLM()
+    coord = _coordinator(FakeSTT([]), tts, llm)
+    _recognised_but_unauthorized(coord, history=[private])
+    llm.during_generation = lambda: _end_session(coord)
+    try:
+        turn = coord.handle_turn(user_text="Say that again", blocking_tts=True)
+        assert turn.metadata["error"] == "SESSION_TERMINATED"
+        assert tts.spoken == []
+    finally:
+        coord.close()
