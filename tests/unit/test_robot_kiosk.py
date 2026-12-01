@@ -361,3 +361,47 @@ def test_robot_registry_mtime_dynamic_reload(
     assert robot2.language == "en"
     assert robot2.category == "healthcare"
     assert robot2.name == "KBCON"
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "",
+        "KB",
+        "kbcon",
+        "Kbcon",
+        "KB CON",
+        "KB-CON",
+        "KBCON Humanoid",
+        "KBCON KB-001",
+        "কেবিকন",
+        "কেবি কন",
+    ],
+)
+def test_brand_name_variants_follow_the_configured_language(configured: str) -> None:
+    """Any spelling of the default name is shown as the brand in the robot's language."""
+    from dh360_hi.backend.robot_registry import RobotRecord
+
+    for language, expected in (("en", "KBCON"), ("bn", "কেবিকন")):
+        record = RobotRecord.from_dict({"id": "Kb-001", "name": configured, "language": language})
+        assert record.name == expected
+
+    registry = RobotRegistry.get_instance()
+    mock_service = MagicMock()
+    mock_service.event_bus = EventBus()
+    mock_service.runtime = None
+    client = TestClient(create_app(service=mock_service))
+    for language, expected in (("en", "KBCON"), ("bn", "কেবিকন"), ("en", "KBCON")):
+        registry.set_active_robot(
+            RobotRecord(robot_id="Kb-001", name=configured, language=language)
+        )
+        assert client.get("/kiosk/state").json()["name"] == expected
+
+
+@pytest.mark.parametrize("configured", ["Reception Bot", "KBCON Reception", "KBCON KB-002"])
+def test_custom_robot_names_are_kept_in_both_languages(configured: str) -> None:
+    from dh360_hi.backend.robot_registry import RobotRecord
+
+    for language in ("en", "bn"):
+        record = RobotRecord.from_dict({"id": "Kb-001", "name": configured, "language": language})
+        assert record.name == configured

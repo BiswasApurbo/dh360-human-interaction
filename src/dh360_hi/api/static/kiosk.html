@@ -527,7 +527,7 @@
     <div class="transcript-box">
       <div class="subtitle-text user-speech" id="subtitle-user"></div>
       <div class="answer-viewport" id="answer-viewport">
-        <div class="subtitle-text robot-speech" id="subtitle-robot">Hello, I'm KBCON. How may I help you?</div>
+        <div class="subtitle-text robot-speech" id="subtitle-robot"></div>
       </div>
     </div>
 
@@ -545,6 +545,7 @@
     const STRINGS = {
       bn: {
         brandName: "কেবিকন",
+        greeting: "হ্যালো, আমি কেবিকন। আমি আপনাকে কীভাবে সাহায্য করতে পারি?",
         booting: "শুরু হচ্ছে...",
         idle: "অপেক্ষারত",
         listening: "শুনছি...",
@@ -572,6 +573,7 @@
       },
       en: {
         brandName: "KBCON",
+        greeting: "Hello, I'm KBCON. How may I help you?",
         booting: "Booting...",
         idle: "Idle",
         listening: "Listening...",
@@ -754,6 +756,9 @@
         const pending = ["waiting", "receiving"].includes(currentState.turn_status);
         const label = currentState.turn_status === "failed" ? "error" : currentState.turn_status;
         showAnswer(pending ? s.thinking : (s[label] || ""), currentState.turn_id);
+      } else {
+        // Idle greeting, in the configured language so the brand name matches it.
+        showAnswer(s.greeting, "");
       }
     }
 

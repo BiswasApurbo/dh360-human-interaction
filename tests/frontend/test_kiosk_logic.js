@@ -151,3 +151,22 @@ send(turn(6, "n4", "Again?", longAnswer, "speaking", "boot-2"));
 assert.strictEqual(viewport.scrollTop, 0);
 
 console.log("PASS: kiosk answer auto-scroll");
+
+// --- The brand name and idle greeting follow the configured language, live ---
+const badge = () => document.getElementById("badge-robot-id").textContent;
+const idle = (revision, language, name) =>
+  send({ instance_id: "boot-3", revision, language, name, turn_id: "", last_user_query: "", last_robot_response: "" });
+idle(1, "bn", "কেবিকন");
+assert.strictEqual(badge(), "কেবিকন");
+assert.ok(answer().includes("কেবিকন") && !answer().includes("KBCON"));
+idle(2, "en", "KBCON");
+assert.strictEqual(badge(), "KBCON");
+assert.ok(answer().includes("KBCON") && !answer().includes("কেবিকন"));
+idle(3, "bn", "কেবিকন");
+assert.strictEqual(badge(), "কেবিকন");
+assert.ok(answer().includes("কেবিকন"));
+// A custom robot name is shown as written
+idle(4, "bn", "Reception Bot");
+assert.strictEqual(badge(), "Reception Bot");
+
+console.log("PASS: kiosk brand name follows language");

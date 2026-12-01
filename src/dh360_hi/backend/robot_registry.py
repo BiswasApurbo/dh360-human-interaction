@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -33,6 +34,26 @@ OFFLINE_CONFIG_CACHE_CANDIDATES = [
     Path("/home/eliva/.config/dh360/robot_config.json"),
     Path.home() / ".config" / "dh360" / "robot_config.json",
 ]
+
+
+def brand_name(language: str) -> str:
+    """The product name in the robot's configured language."""
+    return "KBCON" if language == "en" else "কেবিকন"
+
+
+def is_default_robot_name(name: str, robot_id: str) -> bool:
+    """Whether a configured name is only the brand, so it must follow the language.
+
+    Spacing, hyphens and letter case are ignored. Any other name is a custom name
+    and is shown as written.
+    """
+
+    def compact(value: str) -> str:
+        return re.sub(r"[\s_-]+", "", value).casefold()
+
+    key = compact(name)
+    brand_keys = {"", "kb", "kbcon", "kbconhumanoid", "কেবিকন", "kbcon" + compact(robot_id)}
+    return key in brand_keys
 
 
 @dataclass(frozen=True)
@@ -95,14 +116,8 @@ class RobotRecord:
         norm_mode = "healthcare" if norm_category == "healthcare" else "education"
         robot_id = str(data.get("id") or data.get("robot_id") or "Kb-001").strip()
         raw_name = str(data.get("name") or "").strip()
-        if not raw_name or raw_name in (
-            "KB",
-            "KBCON Humanoid",
-            f"KBCON {robot_id}",
-            "কেবিকন",
-            "KBCON",
-        ):
-            robot_name = "KBCON" if norm_lang == "en" else "কেবিকন"
+        if is_default_robot_name(raw_name, robot_id):
+            robot_name = brand_name(norm_lang)
         else:
             robot_name = raw_name
 

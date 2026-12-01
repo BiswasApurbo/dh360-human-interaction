@@ -18,7 +18,11 @@ from fastapi import APIRouter, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from dh360_hi.backend.robot_registry import RobotRegistry
+from dh360_hi.backend.robot_registry import (
+    RobotRegistry,
+    brand_name,
+    is_default_robot_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,18 +108,10 @@ def _get_current_kiosk_state(request: Request) -> dict[str, Any]:
 
     if active_robot.robot_id == "UNPROVISIONED":
         kiosk_name = "Unprovisioned Robot"
-    elif active_robot.name and active_robot.name not in (
-        "KB",
-        "KBCON Humanoid",
-        f"KBCON {active_robot.robot_id}",
-        "কেবিকন",
-        "KBCON",
-    ):
+    elif not is_default_robot_name(active_robot.name, active_robot.robot_id):
         kiosk_name = active_robot.name
-    elif active_robot.language == "en":
-        kiosk_name = "KBCON"
     else:
-        kiosk_name = "কেবিকন"
+        kiosk_name = brand_name(active_robot.language)
 
     return {
         "robot_id": active_robot.robot_id,
