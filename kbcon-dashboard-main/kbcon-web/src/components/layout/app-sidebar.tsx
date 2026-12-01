@@ -66,7 +66,7 @@ export function AppSidebar() {
           <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sm font-bold text-sidebar-primary-foreground">
             K
           </div>
-          <span className="truncate font-semibold group-data-[collapsible=icon]:hidden">
+          <span className="line-clamp-2 min-w-0 text-sm leading-tight font-semibold group-data-[collapsible=icon]:hidden">
             {tc("appName")}
           </span>
         </div>

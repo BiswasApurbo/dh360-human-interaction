@@ -225,7 +225,7 @@ export function AdminsPageContent() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
         >
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-red-100">
+          <div className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-red-100 bg-white p-6 shadow-2xl wrap-break-word">
             <div className="flex items-center gap-3 text-red-600 mb-3">
               <ShieldAlert className="size-6 shrink-0" />
               <h3 className="text-base font-bold text-slate-900">
@@ -266,13 +266,13 @@ export function AdminsPageContent() {
         <table className="w-full min-w-[680px] text-left text-sm">
           <thead className="bg-sky-100/70 text-sky-900">
             <tr>
-              <th className="px-4 py-3 font-semibold">{t("name")}</th>
-              <th className="px-4 py-3 font-semibold">{t("email")}</th>
-              <th className="px-4 py-3 font-semibold">Role</th>
-              <th className="px-4 py-3 font-semibold">Assigned Robots</th>
-              <th className="px-4 py-3 font-semibold">{t("status")}</th>
-              <th className="px-4 py-3 font-semibold">Permissions</th>
-              <th className="px-4 py-3 text-right font-semibold">
+              <th className="px-3 py-3 font-semibold">{t("name")}</th>
+              <th className="px-3 py-3 font-semibold">{t("email")}</th>
+              <th className="px-3 py-3 font-semibold">Role</th>
+              <th className="px-3 py-3 font-semibold">Assigned Robots</th>
+              <th className="px-3 py-3 font-semibold">{t("status")}</th>
+              <th className="px-3 py-3 font-semibold">Permissions</th>
+              <th className="bg-sky-100 px-3 py-3 text-right font-semibold md:sticky md:right-0">
                 {t("actions")}
               </th>
             </tr>
@@ -322,13 +322,13 @@ export function AdminsPageContent() {
                   animate={{ opacity: 1 }}
                   className="border-t border-sky-100 hover:bg-sky-50/40 transition-colors"
                 >
-                  <td className="px-4 py-3 font-medium text-sky-950">
+                  <td className="min-w-48 px-3 py-3 font-medium text-sky-950">
                     {a.name}
                   </td>
-                  <td className="px-4 py-3 text-sky-800 font-mono text-xs">
+                  <td className="px-3 py-3 text-sky-800 font-mono text-xs">
                     {a.email}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     <span
                       className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
                         isAccountSuper
@@ -344,13 +344,13 @@ export function AdminsPageContent() {
                       <span>{isAccountSuper ? "Super Admin" : "Admin"}</span>
                     </span>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     {isAccountSuper ? (
                       <span className="text-xs text-purple-700 font-semibold">
                         All Robots
                       </span>
                     ) : a.assignedRobots && a.assignedRobots.length > 0 ? (
-                      <div className="flex flex-wrap gap-1 max-w-xs">
+                      <div className="flex min-w-36 max-w-xs flex-wrap gap-1">
                         {a.assignedRobots.map((rId) => (
                           <span
                             key={rId}
@@ -364,7 +364,7 @@ export function AdminsPageContent() {
                       <span className="text-xs text-slate-400 italic">None</span>
                     )}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                         a.active
@@ -375,13 +375,13 @@ export function AdminsPageContent() {
                       {a.active ? t("active") : t("disabled")}
                     </span>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     {isAccountSuper ? (
                       <span className="text-xs text-purple-700 font-semibold">
                         All Permitted
                       </span>
                     ) : (
-                      <div className="flex flex-wrap gap-1 max-w-xs">
+                      <div className="flex min-w-36 max-w-xs flex-wrap gap-1">
                         {Object.entries(a.permissions || {})
                           .filter(([, v]) => v)
                           .map(([k]) => (
@@ -395,8 +395,8 @@ export function AdminsPageContent() {
                       </div>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-1.5">
+                  <td className="min-w-52 bg-white px-3 py-3 text-right md:sticky md:right-0 md:border-l md:border-sky-100">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
                       {!isAccountSuper && (
                         <>
                           <button

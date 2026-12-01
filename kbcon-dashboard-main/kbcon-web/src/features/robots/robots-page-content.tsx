@@ -405,19 +405,19 @@ export function RobotsPageContent() {
         <table className="w-full min-w-[640px] text-left text-sm">
           <thead className="bg-sky-100 text-sky-900">
             <tr>
-              <th className="px-4 py-3 font-semibold">{t("robotId")}</th>
-              <th className="px-4 py-3 font-semibold">{t("name")}</th>
-              <th className="px-4 py-3 font-semibold">Category</th>
-              <th className="px-4 py-3 font-semibold">{t("language")}</th>
+              <th className="px-3 py-3 font-semibold">{t("robotId")}</th>
+              <th className="px-3 py-3 font-semibold">{t("name")}</th>
+              <th className="px-3 py-3 font-semibold">Category</th>
+              <th className="px-3 py-3 font-semibold">{t("language")}</th>
               {!isSuper && (
-                <th className="px-4 py-3 font-semibold">Knowledge Mode</th>
+                <th className="px-3 py-3 font-semibold">Knowledge Mode</th>
               )}
-              <th className="px-4 py-3 font-semibold">{t("status")}</th>
+              <th className="px-3 py-3 font-semibold">{t("status")}</th>
               {isSuper && (
-                <th className="px-4 py-3 font-semibold">{t("assignedTo")}</th>
+                <th className="px-3 py-3 font-semibold">{t("assignedTo")}</th>
               )}
-              <th className="px-4 py-3 font-semibold">{t("firmware")}</th>
-              <th className="px-4 py-3 text-right font-semibold">Actions</th>
+              <th className="px-3 py-3 font-semibold">{t("firmware")}</th>
+              <th className="px-3 py-3 text-right font-semibold">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -455,7 +455,7 @@ export function RobotsPageContent() {
                 animate={{ opacity: 1 }}
                 className="border-t border-sky-100"
               >
-                <td className="px-4 py-3 font-mono text-xs font-semibold text-sky-900">
+                <td className="px-3 py-3 font-mono text-xs font-semibold text-sky-900">
                   <Link
                     href={`/robots/${r.id}`}
                     className="text-sky-700 underline-offset-2 hover:underline"
@@ -463,8 +463,8 @@ export function RobotsPageContent() {
                     {r.id}
                   </Link>
                 </td>
-                <td className="px-4 py-3 font-medium text-sky-900">{r.name}</td>
-                <td className="px-4 py-3">
+                <td className="min-w-48 px-3 py-3 font-medium text-sky-900">{r.name}</td>
+                <td className="px-3 py-3">
                   {isSuper ? (
                     r.category === "institution" ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
@@ -502,7 +502,7 @@ export function RobotsPageContent() {
                     </div>
                   )}
                 </td>
-                <td className="px-4 py-3">
+                <td className="px-3 py-3">
                   <div className="flex items-center gap-1.5">
                     <select
                       value={r.language === "en" ? "en" : "bn"}
@@ -519,7 +519,7 @@ export function RobotsPageContent() {
                   </div>
                 </td>
                 {!isSuper && (
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     <div className="flex items-center gap-1.5">
                       <select
                         value={r.knowledgeModeId ?? ""}
@@ -540,7 +540,7 @@ export function RobotsPageContent() {
                     </div>
                   </td>
                 )}
-                <td className="px-4 py-3">
+                <td className="px-3 py-3">
                   <div className="flex flex-col gap-1 items-start">
                     <span
                       className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyle[effectiveStatus(r, now)]}`}
@@ -563,7 +563,7 @@ export function RobotsPageContent() {
                   </div>
                 </td>
                 {isSuper && (
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     <div className="flex items-center gap-2">
                       <select
                         value={r.assignedAdminId ?? ""}
@@ -588,11 +588,11 @@ export function RobotsPageContent() {
                     </div>
                   </td>
                 )}
-                <td className="px-4 py-3 font-mono text-xs text-sky-800">
+                <td className="px-3 py-3 font-mono text-xs text-sky-800">
                   {r.firmwareVersion ?? "—"}
                 </td>
-                <td className="px-4 py-3 text-right">
-                  <div className="flex items-center justify-end gap-1.5">
+                <td className="min-w-52 px-3 py-3 text-right">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
                     {(isSuper || (user && r.assignedAdminId === user.uid)) && (
                       <button
                         type="button"

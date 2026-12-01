@@ -148,13 +148,13 @@ export function PeopleTable({
             ) : (
               filteredPeople.map((person) => (
                 <TableRow key={person.person_id} className="hover:bg-sky-50/30">
-                  <TableCell className="font-medium">
+                  <TableCell className="min-w-52 font-medium whitespace-normal">
                     <div className="flex items-center gap-2.5">
                       <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sky-700 font-semibold text-xs">
                         {person.display_name.charAt(0).toUpperCase()}
                       </div>
-                      <div>
-                        <div className="text-sm font-semibold text-slate-800">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-800 wrap-anywhere">
                           {person.display_name}
                         </div>
                         {person.preferred_name && (

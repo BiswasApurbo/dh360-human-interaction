@@ -134,6 +134,13 @@ function PersonDetailContent({
     };
   }, [person.person_id, onGetConsentHistory]);
 
+  const handleCancelEdit = () => {
+    setDisplayName(profile.display_name || "");
+    setPreferredName(profile.preferred_name || "");
+    setError(null);
+    setIsEditing(false);
+  };
+
   const handleSave = async () => {
     if (!displayName.trim()) {
       setError("Display name cannot be empty.");
@@ -231,12 +238,16 @@ function PersonDetailContent({
 
   return (
     <>
-      <SheetHeader className="pb-4">
-        <div className="flex items-center justify-between">
-          <SheetTitle className="flex items-center gap-2">
-            <User className="size-5 text-sky-600" />
-            {profile.display_name}
-          </SheetTitle>
+      <SheetHeader className="gap-1.5 px-4 pt-4 pb-4 sm:px-5">
+        {/* Right padding keeps long names clear of the sheet's close button */}
+        <SheetTitle className="flex items-start gap-2 pr-9 leading-snug">
+          <User className="mt-0.5 size-5 shrink-0 text-sky-600" />
+          <span className="min-w-0 wrap-anywhere">{profile.display_name}</span>
+        </SheetTitle>
+        <SheetDescription className="font-mono text-xs wrap-anywhere">
+          ID: {profile.person_id}
+        </SheetDescription>
+        <div className="flex flex-wrap items-center gap-2 pt-1.5">
           {!isEditing ? (
             <Button
               variant="outline"
@@ -248,16 +259,7 @@ function PersonDetailContent({
               Edit Profile
             </Button>
           ) : (
-            <div className="flex items-center gap-1.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setIsEditing(false)}
-                disabled={saving}
-                className="h-8 text-xs"
-              >
-                <X className="size-3.5" />
-              </Button>
+            <>
               <Button
                 size="sm"
                 onClick={handleSave}
@@ -271,21 +273,28 @@ function PersonDetailContent({
                 )}
                 {t("save")}
               </Button>
-            </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleCancelEdit}
+                disabled={saving}
+                className="h-8 gap-1.5 text-xs"
+              >
+                <X className="size-3.5" />
+                {t("cancel")}
+              </Button>
+            </>
           )}
         </div>
-        <SheetDescription className="font-mono text-xs">
-          ID: {profile.person_id}
-        </SheetDescription>
       </SheetHeader>
 
       {error && (
-        <div className="mb-4 rounded-md bg-red-50 p-2.5 text-xs text-red-600 border border-red-200">
+        <div className="mx-4 mb-4 rounded-md border border-red-200 bg-red-50 p-2.5 text-xs text-red-600 wrap-anywhere sm:mx-5">
           {error}
         </div>
       )}
 
-      <div className="space-y-5 text-sm pb-8">
+      <div className="space-y-5 px-4 pb-8 text-sm sm:px-5">
         {/* Status Badges */}
         <div className="flex flex-wrap items-center gap-2">
           <Badge
@@ -316,7 +325,7 @@ function PersonDetailContent({
                 className="h-9"
               />
             ) : (
-              <div className="font-medium text-slate-800">
+              <div className="font-medium text-slate-800 wrap-anywhere">
                 {profile.display_name}
               </div>
             )}
@@ -334,7 +343,7 @@ function PersonDetailContent({
                 className="h-9"
               />
             ) : (
-              <div className="text-slate-700">
+              <div className="text-slate-700 wrap-anywhere">
                 {profile.preferred_name || "—"}
               </div>
             )}
@@ -345,7 +354,7 @@ function PersonDetailContent({
 
         {/* Dedicated Consent Management Section */}
         <div className="rounded-xl border border-sky-100 bg-gradient-to-b from-sky-50/50 to-white p-4 space-y-3.5 shadow-sm">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sky-950 font-bold text-sm">
               <Shield className="size-4 text-sky-600" />
               <span>Consent Management</span>
@@ -452,7 +461,7 @@ function PersonDetailContent({
                       key={entry.audit_id}
                       className="rounded-lg border border-slate-200/80 bg-white p-2 text-xs space-y-1 shadow-2xs"
                     >
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] text-slate-500 wrap-anywhere">
                         <span className="font-mono">
                           {entry.timestamp.replace("T", " ").split(".")[0]}
                         </span>
@@ -468,7 +477,7 @@ function PersonDetailContent({
                         </span>
                       </div>
                       {entry.notes && (
-                        <p className="text-[11px] text-slate-600 italic bg-slate-50 rounded px-1.5 py-0.5">
+                        <p className="text-[11px] text-slate-600 italic bg-slate-50 rounded px-1.5 py-0.5 wrap-anywhere">
                           &ldquo;{entry.notes}&rdquo;
                         </p>
                       )}
@@ -659,7 +668,8 @@ export function PersonDetailSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full sm:max-w-md overflow-y-auto">
+      {/* The side-specific variants are needed to override the sheet's default 3/4 width */}
+      <SheetContent className="gap-0 overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-md">
         <PersonDetailContent
           key={person.person_id}
           person={person}

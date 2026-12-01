@@ -93,7 +93,7 @@ export function StatCard({
 
       <div className="relative flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-sky-800">{title}</p>
+          <p className="text-sm leading-snug font-medium text-sky-800">{title}</p>
           <motion.span className="mt-2 block text-5xl font-extrabold tracking-tight text-sky-900">
             {rounded}
           </motion.span>
@@ -134,12 +134,14 @@ export function StatCard({
           transition={{ duration: 1.4, delay: 0.3 + index * 0.1 }}
         />
       </svg>
-      <div className="relative mt-3 flex items-center justify-between text-xs">
-        <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 font-medium text-sky-800 ring-1 ring-sky-200">
-          <TrendingUp className="size-3" />
-          {footer}
-        </span>
-      </div>
+      {footer && (
+        <div className="relative mt-3 flex items-center justify-between text-xs">
+          <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 font-medium text-sky-800 ring-1 ring-sky-200">
+            <TrendingUp className="size-3" />
+            {footer}
+          </span>
+        </div>
+      )}
     </motion.div>
   );
 }

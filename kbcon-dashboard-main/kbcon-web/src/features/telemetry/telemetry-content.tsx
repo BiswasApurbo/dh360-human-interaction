@@ -230,8 +230,8 @@ export function TelemetryContent({ locale }: { locale: string }) {
                     r.id === selectedId ? "bg-sky-100/70" : ""
                   }`}
                 >
-                  <td className="px-4 py-3">
-                    <span className="font-mono text-xs font-semibold text-sky-900">
+                  <td className="min-w-56 px-4 py-3">
+                    <span className="font-mono text-xs font-semibold whitespace-nowrap text-sky-900">
                       {r.id}
                     </span>{" "}
                     <span className="text-sky-800">{r.name}</span>
