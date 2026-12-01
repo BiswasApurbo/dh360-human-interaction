@@ -1,0 +1,81 @@
+"""Bangla pronunciation: spoken text is adjusted without changing the displayed answer."""
+
+from __future__ import annotations
+
+import re
+from unittest.mock import MagicMock
+
+import pytest
+
+from dh360_hi.integrations.eliva.adapters import (
+    MAX_BANGLA_SENTENCE_CHARS,
+    ElivaGoogleTTSAdapter,
+    prepare_bangla_speech,
+    split_for_synthesis,
+)
+
+
+@pytest.mark.parametrize(
+    ("written", "spoken"),
+    [
+        ("আমি কেবিসিওএন (KBCON), একটি রোবট।", "আমি কেবিকন, একটি রোবট।"),
+        ("আমি KBCON।", "আমি কেবিকন।"),
+        ("আমি kbcon, KB CON ও KB-CON।", "আমি কেবিকন, কেবিকন ও কেবিকন।"),
+        ("KBCON (কেবিসিওএন) বলছি।", "কেবিকন বলছি।"),
+        ("কেবিকন (KBCON) বলছি।", "কেবিকন বলছি।"),
+        ("KBCON-এর কাজ এবং KBCONএর নাম।", "কেবিকন-এর কাজ এবং কেবিকনএর নাম।"),
+        ("আমার নাম KBCON.", "আমার নাম কেবিকন."),
+    ],
+)
+def test_brand_is_spoken_as_its_bengali_name(written: str, spoken: str) -> None:
+    assert prepare_bangla_speech(written) == spoken
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "হ্যালো, আমি কেবিকন। কীভাবে সাহায্য করতে পারি?",
+        "বাংলাদেশ ইউনিভার্সিটি অব প্রফেশনালস (Bangladesh University of Professionals - BUP)।",
+        "EWU-তে CSE এবং IT বিভাগ আছে।\nফোন: ০৯৬৬৬৭৭৫৫৭৭। GPA ৩.৫ লাগে।",
+        "ওয়েবসাইট kbcon.vercel.app এবং ইমেইল info@kbcon.example।",
+        "MKBCONX অন্য একটি শব্দ।",
+    ],
+)
+def test_other_text_is_spoken_exactly_as_written(text: str) -> None:
+    assert prepare_bangla_speech(text) == text
+
+
+@pytest.mark.parametrize("joiner", [", ", " "])
+def test_long_sentences_are_broken_without_losing_words(joiner: str) -> None:
+    clause = "বিশ্ববিদ্যালয়টি শিক্ষার্থীদের জন্য আধুনিক শ্রেণিকক্ষ ও গ্রন্থাগার প্রদান করে"
+    long_text = joiner.join([clause] * 12) + "। শেষ।"
+    spoken = prepare_bangla_speech(long_text)
+    sentences = [s for s in re.split(r"[।]", spoken) if s.strip()]
+    assert max(len(s.strip()) for s in sentences) <= MAX_BANGLA_SENTENCE_CHARS
+    assert re.findall(r"[^\s,।]+", spoken) == re.findall(r"[^\s,।]+", long_text)
+
+
+def test_default_bangla_voice_is_natural_and_speech_uses_prepared_text(monkeypatch) -> None:
+    monkeypatch.delenv("GOOGLE_TTS_VOICE_BN", raising=False)
+    client, tts = MagicMock(), MagicMock()
+    adapter = ElivaGoogleTTSAdapter(client=client)
+    adapter._play_audio = MagicMock()  # type: ignore[method-assign]
+    shown = "আমি কেবিসিওএন (KBCON)।"
+
+    voice, locale = adapter._resolve_voice("bn")
+    adapter._synthesize_and_stream(client, tts, shown, voice, locale)
+
+    tts.VoiceSelectionParams.assert_called_once_with(
+        language_code="bn-IN", name="bn-IN-Chirp3-HD-Aoede"
+    )
+    tts.SynthesisInput.assert_called_once_with(text="আমি কেবিকন।")
+    assert shown == "আমি কেবিসিওএন (KBCON)।"
+
+
+def test_english_speech_is_not_rewritten() -> None:
+    client, tts = MagicMock(), MagicMock()
+    adapter = ElivaGoogleTTSAdapter(client=client)
+    adapter._play_audio = MagicMock()  # type: ignore[method-assign]
+    adapter._synthesize_and_stream(client, tts, "I'm KBCON.", adapter.voice_en, "en-US")
+    tts.SynthesisInput.assert_called_once_with(text="I'm KBCON.")
+    assert split_for_synthesis("I'm KBCON.") == ["I'm KBCON."]

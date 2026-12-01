@@ -1311,6 +1311,50 @@ def split_for_synthesis(text: str, limit: int = MAX_SYNTHESIS_BYTES) -> list[str
 # ==============================================================================
 
 
+# Google offers no bn-BD voices; bn-IN is its Bengali locale. Chirp 3: HD is its natural
+# voice tier. Standard voices pronounce some embedded English terms wrongly.
+DEFAULT_BANGLA_VOICE = "bn-IN-Chirp3-HD-Aoede"
+
+# Chirp 3: HD rejects long sentences: about 320 Bengali characters pass and 400 fail.
+MAX_BANGLA_SENTENCE_CHARS = 280
+
+_BRAND_LATIN = r"(?<![A-Za-z0-9@./])[Kk][ \-]?[Bb][ \-]?[Cc][Oo][Nn](?![A-Za-z0-9@]|\.[A-Za-z])"
+# "কেবিসিওএন" spells the letters C-O-N aloud; it is not the robot's Bengali name.
+_BRAND_ANY = rf"(?:কেবিসিওএন|কেবিকন|{_BRAND_LATIN})"
+# The name followed by itself in brackets would be spoken twice.
+_BRAND_WITH_ECHO = re.compile(rf"{_BRAND_ANY}\s*\(\s*{_BRAND_ANY}\s*\)")
+_BRAND_MISPRONOUNCED = re.compile(rf"কেবিসিওএন|{_BRAND_LATIN}")
+
+
+def _break_long_sentence(sentence: str, limit: int) -> str:
+    """Add sentence breaks, preferring commas, so no spoken sentence exceeds the limit."""
+    pieces: list[str] = []
+    rest = sentence
+    while len(rest) > limit:
+        window = rest[: limit + 1]
+        cut = max(window.rfind(mark) for mark in (",", ";", ":"))
+        if cut < limit // 3:
+            cut = window.rfind(" ")
+        if cut <= 0:
+            break
+        pieces.append(rest[:cut].rstrip(" ,;:") + "।")
+        rest = rest[cut + 1 :].lstrip()
+    pieces.append(rest)
+    return " ".join(pieces)
+
+
+def prepare_bangla_speech(text: str) -> str:
+    """Adjust Bangla text for pronunciation only; the displayed answer is never changed."""
+    spoken = _BRAND_WITH_ECHO.sub("কেবিকন", text)
+    spoken = _BRAND_MISPRONOUNCED.sub("কেবিকন", spoken)
+    # Odd entries are the sentence endings and following space, kept exactly as written.
+    parts = re.split(r"((?:[।!?]|\.(?=\s|$))+\s*|\n+)", spoken)
+    return "".join(
+        part if index % 2 else _break_long_sentence(part, MAX_BANGLA_SENTENCE_CHARS)
+        for index, part in enumerate(parts)
+    )
+
+
 class ElivaGoogleTTSAdapter(TTSProvider):
     """Adapter wrapping Google Cloud Text-to-Speech (Chirp3/HD) for DH360 audio playback.
 
@@ -1322,7 +1366,7 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         self,
         credentials_file: str | None = None,
         credentials_json: str | None = None,
-        voice_bn: str = "bn-IN-Standard-A",
+        voice_bn: str = DEFAULT_BANGLA_VOICE,
         voice_en: str = "en-US-Chirp3-HD-Charon",
         speak_fn: Callable[..., None] | None = None,
         interrupt_fn: Callable[[], None] | None = None,
@@ -1596,7 +1640,7 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         api_lang = language_code
         if api_lang.lower().startswith("bn"):
             if "bn-bd" in api_voice.lower():
-                api_voice = "bn-IN-Standard-A"
+                api_voice = DEFAULT_BANGLA_VOICE
             if api_lang.lower() == "bn-bd":
                 api_lang = "bn-IN"
 
@@ -1609,7 +1653,8 @@ class ElivaGoogleTTSAdapter(TTSProvider):
             sample_rate_hertz=24000,
         )
 
-        chunks = split_for_synthesis(text)
+        spoken_text = prepare_bangla_speech(text) if api_lang.lower().startswith("bn") else text
+        chunks = split_for_synthesis(spoken_text)
         audio_parts: list[bytes] = []
         for chunk in chunks:
             response = client.synthesize_speech(
