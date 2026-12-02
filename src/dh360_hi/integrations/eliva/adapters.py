@@ -30,6 +30,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -1315,6 +1316,14 @@ def split_for_synthesis(text: str, limit: int = MAX_SYNTHESIS_BYTES) -> list[str
 # voice tier. Standard voices pronounce some embedded English terms wrongly.
 DEFAULT_BANGLA_VOICE = "bn-IN-Chirp3-HD-Aoede"
 
+# A player that fails sooner than this never played the clip, so the next player may try it.
+# After that part of it was heard, so repeating it from the start would be worse than stopping.
+PLAYER_STARTUP_FAILURE_SECONDS = 1.0
+# A player that outlasts its clip by more than this has hung; it is stopped and reported.
+PLAYBACK_TIMEOUT_MARGIN_SECONDS = 10.0
+# Linear 16-bit mono at 24 kHz, as requested from the speech service.
+_AUDIO_BYTES_PER_SECOND = 24000 * 2
+
 # Chirp 3: HD rejects long sentences: about 320 Bengali characters pass and 400 fail.
 MAX_BANGLA_SENTENCE_CHARS = 280
 
@@ -1574,7 +1583,9 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                 provider_name="google_tts",
             ) from exc
         except Exception as exc:
-            logger.error("ElivaGoogleTTSAdapter: speak failed: %s", type(exc).__name__)
+            logger.error(
+                "ElivaGoogleTTSAdapter: speak failed: %s: %s", type(exc).__name__, str(exc)[:200]
+            )
             err_str = str(exc).lower()
             if "pipewire" in err_str or "device" in err_str or "sound" in err_str:
                 raise HardwareUnavailableError(
@@ -1678,11 +1689,27 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         chunks = split_for_synthesis(spoken_text)
         audio_parts: list[bytes] = []
         for chunk in chunks:
-            response = client.synthesize_speech(
-                input=tts_mod.SynthesisInput(text=chunk),
-                voice=voice,
-                audio_config=audio_config,
-            )
+            for attempt in (1, 2):
+                try:
+                    response = client.synthesize_speech(
+                        input=tts_mod.SynthesisInput(text=chunk),
+                        voice=voice,
+                        audio_config=audio_config,
+                    )
+                    break
+                except Exception as exc:
+                    with self._lock:
+                        if self._interrupted:
+                            return
+                    # Nothing has been played yet, so a second try cannot repeat any audio.
+                    logger.warning(
+                        "ElivaGoogleTTSAdapter: speech synthesis attempt %d failed: %s: %s",
+                        attempt,
+                        type(exc).__name__,
+                        str(exc)[:200],
+                    )
+                    if attempt == 2:
+                        raise
             with self._lock:
                 if self._interrupted:
                     return
@@ -1710,6 +1737,7 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                 cmd = [player_bin, "-"] if "pw-play" in player_bin else [player_bin, "-q", "-"]
                 proc = None
                 handed_off = False
+                started_at = time.monotonic()
                 try:
                     proc = subprocess.Popen(
                         cmd,
@@ -1731,21 +1759,62 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                             daemon=True,
                         ).start()
                         return
-                    proc.communicate(input=audio)
+                    proc.communicate(
+                        input=audio,
+                        timeout=len(audio) / _AUDIO_BYTES_PER_SECOND
+                        + PLAYBACK_TIMEOUT_MARGIN_SECONDS,
+                    )
                     with self._lock:
                         if self._interrupted:
                             return
                     if proc.returncode in (0, None):
                         return
+                    played_for = time.monotonic() - started_at
                     logger.warning(
-                        "ElivaGoogleTTSAdapter: %s exited with status %s",
+                        "ElivaGoogleTTSAdapter: %s exited with status %s after %.1fs",
                         os.path.basename(player_bin),
                         proc.returncode,
+                        played_for,
                     )
+                    if played_for >= PLAYER_STARTUP_FAILURE_SECONDS:
+                        raise HardwareUnavailableError(
+                            message="Audio playback stopped before the answer finished.",
+                            device_type="speaker",
+                            provider_name="google_tts",
+                            details={
+                                "player": os.path.basename(player_bin),
+                                "exit_status": proc.returncode,
+                                "played_seconds": round(played_for, 1),
+                            },
+                        )
+                except HardwareUnavailableError:
+                    raise
                 except Exception as exc:
                     with self._lock:
                         if self._interrupted:
                             return
+                    played_for = time.monotonic() - started_at
+                    logger.warning(
+                        "ElivaGoogleTTSAdapter: %s failed after %.1fs: %s: %s",
+                        os.path.basename(player_bin),
+                        played_for,
+                        type(exc).__name__,
+                        str(exc)[:200],
+                    )
+                    if proc is not None and proc.poll() is None:
+                        with contextlib.suppress(Exception):
+                            proc.kill()
+                    if played_for >= PLAYER_STARTUP_FAILURE_SECONDS:
+                        raise HardwareUnavailableError(
+                            message="Audio playback stopped before the answer finished.",
+                            device_type="speaker",
+                            provider_name="google_tts",
+                            details={
+                                "player": os.path.basename(player_bin),
+                                "error": type(exc).__name__,
+                                "played_seconds": round(played_for, 1),
+                            },
+                        ) from exc
                     failure = exc
                 finally:
                     with self._lock:

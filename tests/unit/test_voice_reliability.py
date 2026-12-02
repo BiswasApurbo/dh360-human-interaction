@@ -1,10 +1,12 @@
 """Regression tests for the voice conversation loop and response language."""
 
 import json
+import subprocess
 import threading
 import time
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -442,7 +444,7 @@ def test_failed_audio_player_is_reported_not_ignored(monkeypatch) -> None:
         def __init__(self, *_args, **_kwargs) -> None:
             pass
 
-        def communicate(self, input=None):
+        def communicate(self, input=None, timeout=None):
             return b"", b""
 
         def poll(self):
@@ -533,3 +535,267 @@ def test_answer_drawing_on_private_history_is_still_withheld(registry) -> None:
         assert tts.spoken == []
     finally:
         coord.close()
+
+
+# --- An answer that starts speaking finishes, or is reported as not finished --
+
+
+class TimedTTS(FakeTTS):
+    """Plays for `duration`, noting the conversation state while it does."""
+
+    def __init__(self, coord_ref: list, duration: float) -> None:
+        super().__init__(duration)
+        self.coord_ref = coord_ref
+        self.events: list[str] = []
+        self.states_while_playing: set[str] = set()
+
+    def speak(self, text, language="bn", blocking=True) -> None:
+        self.spoken.append((text, language))
+        self.events.append("speak-start")
+        deadline = time.monotonic() + self.duration
+        while time.monotonic() < deadline:
+            self.states_while_playing.add(self.coord_ref[0].current_state)
+            time.sleep(0.01)
+        self.events.append("speak-end")
+
+
+def _timed_session(duration):
+    holder: list = []
+    stt = FakeSTT([(0.05, "What is a robot?")])
+    tts = TimedTTS(holder, duration)
+    coord = _coordinator(stt, tts, FakeLLM())
+    holder.append(coord)
+    coord.register_state_callback(lambda state, _meta: tts.events.append(f"state:{state}"))
+    return coord, tts
+
+
+def test_listening_resumes_only_after_playback_completes(registry) -> None:
+    coord, tts = _timed_session(duration=0.2)
+    try:
+        _wake(coord)
+        assert _wait_for(lambda: "speak-end" in tts.events)
+        assert _wait_for(lambda: tts.events[-1] == "state:listening" or "state:idle" in tts.events)
+        start, end = tts.events.index("speak-start"), tts.events.index("speak-end")
+        assert "state:listening" not in tts.events[start:end]
+        assert "state:listening" in tts.events[end:]
+        assert tts.interrupts == 0
+    finally:
+        coord.close()
+
+
+def test_inactivity_timer_does_not_cut_an_answer_longer_than_the_timeout(registry) -> None:
+    coord, tts = _timed_session(duration=TIMEOUT * 4)
+    try:
+        _wake(coord)
+        assert _wait_for(lambda: "speak-end" in tts.events, timeout=5)
+        assert tts.states_while_playing == {"answering"}
+        assert tts.interrupts == 0
+    finally:
+        coord.close()
+
+
+def _authorized_visitor(coord) -> None:
+    from dh360_hi.contracts.authorization import AuthorizationSession, AuthorizationStatus
+    from dh360_hi.contracts.dialogue import DialogueSessionState
+
+    with coord._state_lock:
+        coord._session_state = DialogueSessionState(
+            session_id="signed-in", person_id="p-1", display_name="Visitor", is_authorized=True
+        )
+    session = AuthorizationSession(
+        status=AuthorizationStatus.AUTHORIZED, person_id="p-1", display_name="Visitor"
+    )
+    coord._auth_controller = SimpleNamespace(get_current=lambda: session)
+
+
+@pytest.mark.parametrize("event", ["_on_person_lost_identity", "_on_session_ended"])
+def test_signed_in_visitors_public_answer_is_spoken_to_the_end_despite_face_events(
+    registry, event
+) -> None:
+    tts = FakeTTS()
+    coord = _coordinator(FakeSTT([]), tts, FakeLLM())
+    _authorized_visitor(coord)
+    seen: list[bool] = []
+
+    def face_event_during_speech() -> None:
+        seen.append(coord._speaking_is_private)
+        getattr(coord, event)(SimpleNamespace(session_id="signed-in"))
+
+    tts.during_speak = face_event_during_speech
+    try:
+        turn = coord.handle_turn(user_text="What is a robot?", blocking_tts=True)
+        snapshot = coord.display_snapshot()
+        assert seen == [False], "a public answer must not be treated as private"
+        assert tts.interrupts == 0
+        assert tts.spoken == [(turn.text, "bn")]
+        assert snapshot["last_robot_response"] == turn.text
+        assert snapshot["turn_id"] == turn.metadata["turn_id"]
+        assert snapshot["turn_status"] == "completed"
+        assert coord.current_state == "listening"
+    finally:
+        tts.during_speak = None
+        coord.close()
+
+
+def test_stopped_private_answer_is_recorded_as_interrupted_not_delivered(registry) -> None:
+    from dh360_hi.contracts.dialogue import DialogueTurn
+
+    private = DialogueTurn(
+        role="model", text="গোপন তথ্য", language="bn", metadata={"is_privileged": True}
+    )
+    tts = FakeTTS()
+    coord = _coordinator(FakeSTT([]), tts, FakeLLM())
+    _recognised_but_unauthorized(coord, history=[private])
+    tts.during_speak = lambda: coord._abort_private_speech()
+    try:
+        coord.handle_turn(user_text="Say that again", blocking_tts=True)
+        assert tts.interrupts == 1
+        assert coord.display_snapshot()["turn_status"] == "interrupted"
+        assert coord.current_state == "idle", "must not go back to listening as if it finished"
+    finally:
+        tts.during_speak = None
+        coord.close()
+
+
+def test_face_event_with_nothing_speaking_does_not_touch_the_speaker(registry) -> None:
+    tts = FakeTTS()
+    coord = _coordinator(FakeSTT([]), tts, FakeLLM())
+    try:
+        coord._abort_private_speech()
+        assert tts.interrupts == 0
+    finally:
+        coord.close()
+
+
+def test_recovery_after_a_genuine_playback_failure(registry, caplog) -> None:
+    from dh360_hi.contracts.errors import HardwareUnavailableError
+
+    class FailsOnce(FakeTTS):
+        def speak(self, text, language="bn", blocking=True) -> None:
+            if not self.spoken and not getattr(self, "failed", False):
+                self.failed = True
+                raise HardwareUnavailableError("player stopped", "speaker", "google_tts") from (
+                    RuntimeError("pw-play exited with status 1")
+                )
+            super().speak(text, language, blocking)
+
+    tts = FailsOnce()
+    coord = _coordinator(FakeSTT([]), tts, FakeLLM())
+    try:
+        with caplog.at_level("WARNING"):
+            first = coord.handle_turn(user_text="First question", blocking_tts=True)
+        assert first.metadata["tts_error"] is True
+        assert "pw-play exited with status 1" in caplog.text, "the real reason is logged"
+        assert coord.display_snapshot()["last_robot_response"] == first.text
+        assert coord.current_state == "listening"
+        assert coord._speaking_turn_id == ""
+        second = coord.handle_turn(user_text="Second question", blocking_tts=True)
+        assert tts.spoken == [(second.text, "bn")], "the next answer is spoken normally"
+    finally:
+        coord.close()
+
+
+# --- Audio player and speech service failures ---------------------------------
+
+
+class _Player:
+    """Stands in for pw-play / aplay; `outcomes` decides how each launch ends."""
+
+    launched: list[list[str]] = []
+    outcomes: list = []
+
+    def __init__(self, cmd, **_kwargs) -> None:
+        self.launched.append(cmd)
+        self.outcome = self.outcomes.pop(0)
+        self.returncode = None
+        self.killed = False
+
+    def communicate(self, input=None, timeout=None):
+        if self.outcome == "hang":
+            raise subprocess.TimeoutExpired("player", timeout)
+        self.returncode = self.outcome
+        return b"", b""
+
+    def poll(self):
+        return None if self.outcome == "hang" and not self.killed else self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def terminate(self) -> None:
+        self.killed = True
+
+
+@pytest.fixture
+def players(monkeypatch):
+    from dh360_hi.integrations.eliva import adapters
+
+    _Player.launched, _Player.outcomes = [], []
+    monkeypatch.setattr(adapters.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(adapters.subprocess, "Popen", _Player)
+    return SimpleNamespace(module=adapters, monkeypatch=monkeypatch)
+
+
+def _clock(monkeypatch, adapters, *readings) -> None:
+    values = iter(readings)
+    monkeypatch.setattr(adapters.time, "monotonic", lambda: next(values))
+
+
+def test_player_failing_mid_answer_is_not_replayed_from_the_start(players) -> None:
+    from dh360_hi.contracts.errors import HardwareUnavailableError
+
+    _Player.outcomes = [1, 0]
+    _clock(players.monkeypatch, players.module, 0.0, 6.0)  # Died after six seconds of audio
+    adapter = players.module.ElivaGoogleTTSAdapter()
+    with pytest.raises(HardwareUnavailableError) as raised:
+        adapter._play_audio(b"audio", blocking=True)
+    assert len(_Player.launched) == 1, "the answer must not start over on the second player"
+    assert raised.value.details["exit_status"] == 1
+
+
+def test_player_that_never_started_falls_back_to_the_next_player(players) -> None:
+    _Player.outcomes = [1, 0]
+    _clock(players.monkeypatch, players.module, 0.0, 0.1, 0.1, 0.2)
+    adapter = players.module.ElivaGoogleTTSAdapter()
+    adapter._play_audio(b"audio", blocking=True)
+    assert [Path(cmd[0]).name for cmd in _Player.launched] == ["pw-play", "aplay"]
+
+
+def test_hung_player_is_stopped_and_reported(players) -> None:
+    from dh360_hi.contracts.errors import HardwareUnavailableError
+
+    _Player.outcomes = ["hang", 0]
+    _clock(players.monkeypatch, players.module, 0.0, 30.0)
+    adapter = players.module.ElivaGoogleTTSAdapter()
+    with pytest.raises(HardwareUnavailableError):
+        adapter._play_audio(b"audio", blocking=True)
+    assert len(_Player.launched) == 1
+
+
+def test_speech_service_failure_is_retried_once_before_any_audio_plays(caplog) -> None:
+    client, tts = MagicMock(), MagicMock()
+    client.synthesize_speech.side_effect = [
+        RuntimeError("503 service unavailable"),
+        SimpleNamespace(audio_content=b"audio"),
+    ]
+    from dh360_hi.integrations.eliva.adapters import ElivaGoogleTTSAdapter
+
+    adapter = ElivaGoogleTTSAdapter(client=client)
+    adapter._play_audio = MagicMock()  # type: ignore[method-assign]
+    with caplog.at_level("WARNING"):
+        adapter._synthesize_and_stream(client, tts, "Hello.", adapter.voice_en, "en-US")
+    adapter._play_audio.assert_called_once()
+    assert "503 service unavailable" in caplog.text
+
+
+def test_speech_service_failing_twice_is_raised_with_its_reason() -> None:
+    from dh360_hi.integrations.eliva.adapters import ElivaGoogleTTSAdapter
+
+    client, tts = MagicMock(), MagicMock()
+    client.synthesize_speech.side_effect = RuntimeError("503 service unavailable")
+    adapter = ElivaGoogleTTSAdapter(client=client)
+    adapter._play_audio = MagicMock()  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="503"):
+        adapter._synthesize_and_stream(client, tts, "Hello.", adapter.voice_en, "en-US")
+    assert client.synthesize_speech.call_count == 2
+    adapter._play_audio.assert_not_called()

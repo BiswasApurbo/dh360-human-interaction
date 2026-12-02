@@ -834,10 +834,18 @@ class DialogueCoordinator:
         self._abort_private_speech()
 
     def _abort_private_speech(self) -> None:
-        """Stop audio that may be private. A public answer is allowed to finish."""
+        """Stop an answer that draws on private information. Any other answer finishes.
+
+        Nothing is stopped when no answer is being spoken, and a stopped answer is recorded
+        as interrupted, never as delivered, so the conversation does not carry on as if the
+        visitor had heard all of it.
+        """
         with self._state_lock:
-            if self._speaking_turn_id and not self._speaking_is_private:
+            if not self._speaking_turn_id or not self._speaking_is_private:
                 return
+            if self._speaking_turn_id == self._turn_id:
+                self._interrupted_through_seq = self._turn_seq
+        logger.info("DialogueCoordinator: stopping private speech because identity was lost")
         if self._tts_provider is not None:
             with contextlib.suppress(Exception):
                 self._tts_provider.interrupt()
@@ -1447,12 +1455,19 @@ class DialogueCoordinator:
             # snapshot taken during playback shows the text being spoken.
             self._update_turn(turn_id, "ready", response_text)
 
+            # A signed-in visitor's public answer is not private. Only an answer that uses
+            # personal information, or builds on earlier personal answers, is stopped when
+            # face tracking is lost partway through.
+            speech_is_private = bool(metadata["is_privileged"]) or any(
+                turn.metadata.get("is_privileged") for turn in history_snapshot
+            )
+
             if should_speak and self._tts_provider is not None:
                 with self._speech_lock:
                     if not self._is_turn_interrupted(turn_seq):
                         with self._state_lock:
                             self._speaking_turn_id = turn_id
-                            self._speaking_is_private = is_private_turn
+                            self._speaking_is_private = speech_is_private
                         self._update_turn(turn_id, "speaking")
                         self._set_state("answering", turn_id=turn_id)
                         if self._stt_provider is not None:
@@ -1469,7 +1484,11 @@ class DialogueCoordinator:
                                 response_text, language=target_lang, blocking=blocking_tts
                             )
                         except (TTSProviderError, ProviderError) as exc:
-                            logger.warning("DialogueCoordinator: TTS playback failed: %s", exc)
+                            logger.warning(
+                                "DialogueCoordinator: TTS playback failed: %s (cause: %r)",
+                                exc,
+                                exc.__cause__,
+                            )
                             metadata["tts_error"] = True
                             metadata["tts_error_code"] = exc.code
                         except Exception as exc:
@@ -2043,13 +2062,25 @@ class DialogueCoordinator:
             if will_speak:
                 threading.Thread(
                     target=self._speak_stream_turn,
-                    args=(turn_id, turn_seq, full_response_text, target_lang),
+                    args=(
+                        turn_id,
+                        turn_seq,
+                        full_response_text,
+                        target_lang,
+                        bool(was_privileged)
+                        or any(turn.metadata.get("is_privileged") for turn in history_snapshot),
+                    ),
                     daemon=True,
                     name="KBCON-StreamTTS",
                 ).start()
 
     def _speak_stream_turn(
-        self, turn_id: str, turn_seq: int, text: str, language: SupportedLanguage
+        self,
+        turn_id: str,
+        turn_seq: int,
+        text: str,
+        language: SupportedLanguage,
+        is_private: bool = True,
     ) -> None:
         """Play one streamed turn's answer unless it was interrupted or superseded."""
         if self._tts_provider is None:
@@ -2060,7 +2091,7 @@ class DialogueCoordinator:
                 interrupted = turn_seq <= self._interrupted_through_seq
                 if not stale and not interrupted:
                     self._speaking_turn_id = turn_id
-                    self._speaking_is_private = True
+                    self._speaking_is_private = is_private
             if stale:
                 return
             if interrupted:
@@ -2082,7 +2113,7 @@ class DialogueCoordinator:
                 self._tts_provider.speak(text, language, blocking=True)
             except Exception as e:
                 failed = True
-                logger.warning("Stream TTS speak failed: %s", e)
+                logger.warning("Stream TTS speak failed: %s (cause: %r)", e, e.__cause__)
             finally:
                 if self._shared_capture is not None and hasattr(
                     self._shared_capture, "resume_after_playback"
