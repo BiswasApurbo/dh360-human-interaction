@@ -17,7 +17,8 @@ import contextlib
 import logging
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 from dh360_hi.integrations.audio.wake_detector import WakeWordDetector, WakeWordEvent
 
@@ -32,6 +33,30 @@ MAX_PRE_ROLL_CHUNKS = int(PRE_ROLL_SECONDS * 1000 / CHUNK_MS)  # ~50 chunks = 48
 # Room for the audio spoken while the speech service connects or the network stalls
 # (1000 chunks = 30 s, under 1 MB). Memory only; nothing is stored.
 ACTIVE_QUEUE_CHUNKS = 1000
+
+
+# Entries that are not a physical microphone, or are one that is not the robot's.
+_VIRTUAL_INPUTS = ("default", "pipewire", "pulse", "sysdefault", "dmix", "dsnoop", "monitor")
+_OTHER_AUDIO_HARDWARE = ("camera", "webcam", "merlin", "modem")
+
+
+def find_usb_microphone(devices: Sequence[Mapping[str, Any]]) -> int | None:
+    """Return the index of the robot's USB microphone, or None to use the system default.
+
+    The system default input moves whenever USB devices are re-enumerated (a power dip, a
+    reboot, a replugged cable) and can land on the camera's microphone, which hears nothing
+    of the room. A direct USB audio capture device that is not a camera or modem is chosen
+    instead, so the wake word keeps hearing the same microphone.
+    """
+    for index, device in enumerate(devices):
+        name = str(device.get("name", "")).lower()
+        if int(device.get("max_input_channels", 0)) <= 0:
+            continue
+        if any(word in name for word in _VIRTUAL_INPUTS + _OTHER_AUDIO_HARDWARE):
+            continue
+        if "usb" in name:
+            return index
+    return None
 
 
 class SharedMicrophoneCapture:
@@ -275,6 +300,55 @@ class SharedMicrophoneCapture:
 
         return None
 
+    def _input_candidates(self, sd: Any) -> list[int | None]:
+        """Input devices to try, best first. None is the system default input."""
+        if self.device_index is not None:
+            return [self.device_index]
+        candidates: list[int | None] = []
+        try:
+            usb_index = find_usb_microphone(list(sd.query_devices()))
+        except Exception as exc:
+            logger.warning("SharedMicrophoneCapture: cannot list audio devices: %s", exc)
+            usb_index = None
+        if usb_index is not None:
+            candidates.append(usb_index)
+        candidates.append(None)
+        return candidates
+
+    def _open_stream(self, sd: Any) -> Any:
+        """Open and start the first working input stream, trying the USB microphone first."""
+        failure: Exception | None = None
+        for device in self._input_candidates(sd):
+            stream = None
+            try:
+                stream = sd.InputStream(
+                    samplerate=self.sample_rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=self.chunk_samples,
+                    device=device,
+                )
+                stream.start()
+            except Exception as exc:
+                failure = exc
+                if stream is not None:
+                    with contextlib.suppress(Exception):
+                        stream.close()
+                logger.warning(
+                    "SharedMicrophoneCapture: input %s unavailable (%s: %s)",
+                    "default" if device is None else device,
+                    type(exc).__name__,
+                    str(exc)[:160],
+                )
+                continue
+            logger.info(
+                "SharedMicrophoneCapture: listening on %s",
+                "the system default input" if device is None else f"input device {device}",
+            )
+            return stream
+        assert failure is not None
+        raise failure
+
     def _capture_worker(self) -> None:
         """Continuous background capture loop with automatic device reconnection."""
         while not self._stop_event.is_set():
@@ -282,15 +356,8 @@ class SharedMicrophoneCapture:
             try:
                 import sounddevice as sd
 
-                # Open 16kHz mono int16 stream
-                stream = sd.InputStream(
-                    samplerate=self.sample_rate,
-                    channels=1,
-                    dtype="int16",
-                    blocksize=self.chunk_samples,
-                    device=self.device_index,
-                )
-                stream.start()
+                # Open 16kHz mono int16 stream, chosen again after every reconnect
+                stream = self._open_stream(sd)
 
                 with self._lock:
                     self._is_hardware_available = True

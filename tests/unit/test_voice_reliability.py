@@ -799,3 +799,106 @@ def test_speech_service_failing_twice_is_raised_with_its_reason() -> None:
         adapter._synthesize_and_stream(client, tts, "Hello.", adapter.voice_en, "en-US")
     assert client.synthesize_speech.call_count == 2
     adapter._play_audio.assert_not_called()
+
+
+# --- The wake word listens on the robot's USB microphone ----------------------
+
+PI_INPUTS = [
+    {"name": "vc4-hdmi-0", "max_input_channels": 0},
+    {"name": "UACDemoV1.0: USB Audio (hw:3,0)", "max_input_channels": 1},
+    {"name": "pipewire", "max_input_channels": 64},
+    {"name": "default", "max_input_channels": 64},
+]
+
+
+def test_usb_microphone_is_chosen_over_the_system_default_input() -> None:
+    from dh360_hi.integrations.audio.shared_capture import find_usb_microphone
+
+    assert find_usb_microphone(PI_INPUTS) == 1
+
+
+@pytest.mark.parametrize(
+    "devices",
+    [
+        [{"name": "MacBook Pro Microphone", "max_input_channels": 1}],
+        [{"name": "USB 2.0 Camera: USB Audio (hw:4,0)", "max_input_channels": 1}],
+        [{"name": "Merlin U740 USB modem", "max_input_channels": 1}],
+        [
+            {"name": "default", "max_input_channels": 2},
+            {"name": "pipewire", "max_input_channels": 2},
+        ],
+        [],
+    ],
+)
+def test_without_a_usb_microphone_the_system_default_is_kept(devices) -> None:
+    from dh360_hi.integrations.audio.shared_capture import find_usb_microphone
+
+    assert find_usb_microphone(devices) is None
+
+
+class _FakeSounddevice:
+    """Records which input each stream is opened on; `broken` inputs refuse to open."""
+
+    def __init__(self, devices, broken=()) -> None:
+        self.devices, self.broken, self.opened = devices, set(broken), []
+
+    def query_devices(self):
+        return self.devices
+
+    def InputStream(self, **kwargs):  # noqa: N802 - mirrors the sounddevice API
+        device = kwargs["device"]
+        if device in self.broken:
+            raise OSError("Device unavailable")
+        self.opened.append(device)
+        return SimpleNamespace(start=lambda: None, close=lambda: None)
+
+
+def test_capture_opens_the_usb_microphone_and_falls_back_to_the_default() -> None:
+    capture = SharedMicrophoneCapture(wake_detector=WakeWordDetector(cooldown_seconds=0))
+    sd = _FakeSounddevice(PI_INPUTS)
+    capture._open_stream(sd)
+    assert sd.opened == [1]
+
+    busy = _FakeSounddevice(PI_INPUTS, broken={1})
+    capture._open_stream(busy)
+    assert busy.opened == [None], "a busy USB microphone must not leave the robot deaf"
+
+
+def test_explicit_input_device_is_respected_and_failure_is_reported() -> None:
+    capture = SharedMicrophoneCapture(
+        wake_detector=WakeWordDetector(cooldown_seconds=0), device_index=2
+    )
+    sd = _FakeSounddevice(PI_INPUTS, broken={2})
+    with pytest.raises(OSError, match="unavailable"):
+        capture._open_stream(sd)
+    assert sd.opened == []
+
+
+def test_wake_word_on_the_chosen_microphone_reaches_the_coordinator_and_listens(
+    registry,
+) -> None:
+    """Audio from the capture's detector wakes the conversation: idle becomes listening."""
+    detector = WakeWordDetector(
+        cooldown_seconds=0,
+        detect_fn=lambda chunk: (
+            WakeWordEvent(detected=True, phrase="hey kb") if chunk == b"hey-kb" else None
+        ),
+    )
+    capture = SharedMicrophoneCapture(wake_detector=detector)
+    coord = DialogueCoordinator(
+        event_bus=EventBus(),
+        knowledge_service=KnowledgeService(institution_type="education"),
+        llm_provider=FakeLLM(),
+        stt_provider=FakeSTT([]),
+        tts_provider=FakeTTS(),
+        default_language="bn",
+        shared_capture=capture,
+        inactivity_timeout_seconds=TIMEOUT,
+    )
+    coord._set_state("idle")
+    try:
+        assert coord.current_state == "idle"
+        capture.feed_simulated_chunk(b"hey-kb")
+        assert coord.current_state == "listening"
+    finally:
+        coord.close()
