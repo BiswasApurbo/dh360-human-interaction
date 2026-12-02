@@ -246,3 +246,49 @@ def test_retrieval_isolation_between_institutions(test_db_and_client):
         "What are the university admissions requirements?", language="en"
     )
     assert not any("admission" in f.lower() for f in univ_facts_in_hosp)
+
+
+def test_buhs_knowledge_base_and_vc_facts(test_db_and_client):
+    """Verify BUHS knowledge base includes 5 faculties and Prof. Dr. J.M.A. Hannan in EN and BN."""
+    repo, ks, _ = test_db_and_client
+    ks.set_knowledge_mode("univ-buhs")
+
+    # English queries
+    vc_facts_en = ks.get_public_facts("Who is the current Vice-Chancellor of BUHS?", language="en")
+    vc_joined_en = "\n".join(vc_facts_en)
+    assert "J.M.A. Hannan" in vc_joined_en
+    assert "1 June 2025" in vc_joined_en
+    assert "University of Ulster" in vc_joined_en
+    assert "Independent University, Bangladesh" in vc_joined_en
+    assert "North South University" in vc_joined_en
+    assert "East West University" in vc_joined_en
+    assert "Medical & Pharmaceutical Statistics" in vc_joined_en
+    assert "100 research publications" in vc_joined_en
+
+    fac_facts_en = ks.get_public_facts("What are the faculties of BUHS?", language="en")
+    fac_joined_en = "\n".join(fac_facts_en)
+    for faculty in (
+        "Allied Health Sciences",
+        "Basic Sciences",
+        "Health Engineering and Technology",
+        "Pharmacy",
+        "Public Health",
+    ):
+        assert faculty in fac_joined_en
+
+    # Bangla queries
+    vc_facts_bn = ks.get_public_facts("বিইউএইচএস-এর বর্তমান উপাচার্য কে?", language="bn")
+    vc_joined_bn = "\n".join(vc_facts_bn)
+    assert "হান্নান" in vc_joined_bn
+    assert "২০২৫" in vc_joined_bn
+    assert "আলস্টার" in vc_joined_bn
+
+    fac_facts_bn = ks.get_public_facts("বিইউএইচএস-এর অনুষদগুলো কী কী?", language="bn")
+    fac_joined_bn = "\n".join(fac_facts_bn)
+    assert "ফার্মেসি" in fac_joined_bn
+    assert "পাবলিক হেলথ" in fac_joined_bn
+
+    # Verify ensure_builtin_knowledge_seeded updates stale builtin items
+    buhs_04 = repo.get_knowledge_item("buhs-04")
+    assert buhs_04 is not None
+    assert "five faculties" in buhs_04.answer_en.lower()

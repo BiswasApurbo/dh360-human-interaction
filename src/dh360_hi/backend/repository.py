@@ -995,10 +995,16 @@ class SQLitePersonRepository(BasePersonRepository):
                 except Exception:
                     pass
 
-        existing_item_ids = {item.item_id for item in self.list_knowledge_items()}
+        existing_items = {item.item_id: item for item in self.list_knowledge_items()}
         for item in BUILTIN_KNOWLEDGE_ITEMS:
-            if item.item_id not in existing_item_ids:
+            existing = existing_items.get(item.item_id)
+            if existing is None:
                 try:
                     self.create_knowledge_item(item)
+                except Exception:
+                    pass
+            elif existing.updated_at < item.updated_at:
+                try:
+                    self.update_knowledge_item(item)
                 except Exception:
                     pass
