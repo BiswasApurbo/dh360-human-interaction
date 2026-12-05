@@ -12,13 +12,16 @@ server-configured camera FrameSource.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
+from collections.abc import AsyncIterator
 from typing import Any, Literal, cast
 
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
+from starlette.types import Message, Send
 
 from dh360_hi.api.security import (
     OperatorPrincipal,
@@ -33,6 +36,7 @@ from dh360_hi.contracts.errors import (
 )
 from dh360_hi.vision.frame import FrameSource, WebcamFrameSource
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/persons", tags=["enrollment"])
 _enrollment_manage = Depends(require_scope(OperatorScope.ENROLLMENT_MANAGE))
 
@@ -279,127 +283,152 @@ def get_enrollment_preview_frame(
     )
 
 
+# The preview leaves the robot over a slow uplink, so it is kept small: capture and
+# recognition still use the full camera frame.
+PREVIEW_STREAM_WIDTH = 400
+PREVIEW_STREAM_QUALITY = 50
+PREVIEW_STREAM_MAX_FPS = 12.0
+PREVIEW_STREAM_MAX_VIEWERS = 2
+# A stream ends this long after its enrollment session is gone, and is dropped when
+# the other side stops accepting data, so abandoned viewers do not pile up.
+PREVIEW_STREAM_IDLE_SECONDS = 10.0
+PREVIEW_STREAM_SEND_TIMEOUT_SECONDS = 5.0
+
+
+class _PreviewViewer:
+    def __init__(self, viewer_id: str) -> None:
+        self.viewer_id = viewer_id
+        self.replaced = False
+
+
+def _register_viewer(app: Any, viewer_id: str) -> _PreviewViewer:
+    """Admit a preview viewer, replacing its own older stream and any beyond the cap."""
+    viewers: list[_PreviewViewer] = getattr(app.state, "preview_viewers", [])
+    active = [v for v in viewers if not v.replaced]
+    for old in active:
+        if old.viewer_id == viewer_id:
+            old.replaced = True
+    active = [v for v in active if not v.replaced]
+    for old in active[: max(0, len(active) - PREVIEW_STREAM_MAX_VIEWERS + 1)]:
+        old.replaced = True
+    viewer = _PreviewViewer(viewer_id)
+    app.state.preview_viewers = [v for v in active if not v.replaced] + [viewer]
+    return viewer
+
+
+class _PreviewStreamingResponse(StreamingResponse):
+    """Close a stream whose receiver has stopped reading instead of waiting forever."""
+
+    async def stream_response(self, send: Send) -> None:
+        async def bounded_send(message: Message) -> None:
+            await asyncio.wait_for(send(message), PREVIEW_STREAM_SEND_TIMEOUT_SECONDS)
+
+        try:
+            await super().stream_response(bounded_send)
+        except TimeoutError:
+            logger.warning("Closed a camera preview stream that stopped accepting frames")
+
+
+def _preview_jpeg(frame: Any, progress: Any) -> bytes | None:
+    """Downscaled JPEG of a camera frame with the face guide drawn on it."""
+    height, width = frame.image.shape[:2]
+    scale = PREVIEW_STREAM_WIDTH / width
+    img = cv2.resize(
+        frame.image,
+        (PREVIEW_STREAM_WIDTH, int(height * scale)),
+        interpolation=cv2.INTER_LINEAR,
+    )
+    if progress is not None and progress.face_detected and progress.face_bbox:
+        bx, by, bw, bh = progress.face_bbox
+        x, y = int(bx * scale), int(by * scale)
+        right, bottom = x + int(bw * scale), y + int(bh * scale)
+        corner = max(10, int(min(right - x, bottom - y) * 0.18))
+        color = (248, 189, 56)  # High-visibility sky blue (BGR)
+        for cx, dx in ((x, corner), (right, -corner)):
+            for cy, dy in ((y, corner), (bottom, -corner)):
+                cv2.line(img, (cx, cy), (cx + dx, cy), color, 2)
+                cv2.line(img, (cx, cy), (cx, cy + dy), color, 2)
+        stage = (progress.current_direction or "front").upper()
+        cv2.putText(
+            img,
+            f"FACE DETECTED [{stage}]",
+            (x + 4, max(18, y - 6)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            color,
+            1,
+            cv2.LINE_AA,
+        )
+    success, encoded = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_STREAM_QUALITY])
+    return encoded.tobytes() if success else None
+
+
 @router.get("/{person_id}/enrollment/sessions/stream")
 async def stream_enrollment_preview(
     person_id: str,
     request: Request,
+    viewer: str | None = None,
     _operator: OperatorPrincipal = _enrollment_manage,
 ) -> StreamingResponse:
-    """Stream live server camera frames as multipart/x-mixed-replace JPEG stream (15-30 FPS)."""
-    import cv2
-
+    """Stream the newest server camera frames as multipart/x-mixed-replace JPEG."""
     service = _get_service(request)
     tenant_id = request.headers.get("X-Tenant-ID")
     _require_person(service, person_id, tenant_id=tenant_id)
+    registration = _register_viewer(request.app, f"{person_id}:{viewer or ''}")
 
-    async def frame_generator():
+    async def frame_generator() -> AsyncIterator[bytes]:
         last_frame_id = -1
+        next_send = 0.0
+        last_session = time.monotonic()
+        opened, frames = last_session, 0
         try:
-            while True:
+            while not registration.replaced:
                 if await request.is_disconnected():
                     break
-
-                frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(
-                    service, "get_latest_enrollment_frame", None
-                )
-                frame = frame_getter() if callable(frame_getter) else None
+                now = time.monotonic()
+                progress = service.get_enrollment_progress()
+                if progress is not None and progress.person_id == person_id:
+                    last_session = now
+                elif now - last_session > PREVIEW_STREAM_IDLE_SECONDS:
+                    break
+                frame = service.get_latest_camera_frame() if now >= next_send else None
                 if (
-                    frame is not None
-                    and getattr(frame, "image", None) is not None
-                    and frame.frame_id != last_frame_id
+                    frame is None
+                    or getattr(frame, "image", None) is None
+                    or frame.frame_id == last_frame_id
                 ):
-                    last_frame_id = frame.frame_id
-                    img = frame.image.copy()
-                    h, w = img.shape[:2]
-                    target_w = 480
-                    if w != target_w:
-                        target_h = int(h * (target_w / w))
-                        img = cv2.resize(img, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
-                        sx = target_w / w
-                        sy = target_h / h
-                    else:
-                        sx = 1.0
-                        sy = 1.0
-
-                    # Draw face detection bounding box and HUD guide if detected
-                    progress = service.get_enrollment_progress()
-                    if progress is not None and progress.face_detected and progress.face_bbox:
-                        try:
-                            bx, by, bw, bh = progress.face_bbox
-                            rx = int(bx * sx)
-                            ry = int(by * sy)
-                            rw = int(bw * sx)
-                            rh = int(bh * sy)
-
-                            corner_len = max(10, int(min(rw, rh) * 0.18))
-                            color = (248, 189, 56)  # High-visibility sky blue
-                            thickness = 2
-
-                            cv2.line(img, (rx, ry), (rx + corner_len, ry), color, thickness)
-                            cv2.line(img, (rx, ry), (rx, ry + corner_len), color, thickness)
-                            cv2.line(
-                                img, (rx + rw, ry), (rx + rw - corner_len, ry), color, thickness
-                            )
-                            cv2.line(
-                                img, (rx + rw, ry), (rx + rw, ry + corner_len), color, thickness
-                            )
-                            cv2.line(
-                                img, (rx, ry + rh), (rx + corner_len, ry + rh), color, thickness
-                            )
-                            cv2.line(
-                                img, (rx, ry + rh), (rx, ry + rh - corner_len), color, thickness
-                            )
-                            cv2.line(
-                                img,
-                                (rx + rw, ry + rh),
-                                (rx + rw - corner_len, ry + rh),
-                                color,
-                                thickness,
-                            )
-                            cv2.line(
-                                img,
-                                (rx + rw, ry + rh),
-                                (rx + rw, ry + rh - corner_len),
-                                color,
-                                thickness,
-                            )
-
-                            stage = (progress.current_direction or "front").upper()
-                            tag = f"FACE DETECTED [{stage}]"
-                            cv2.putText(
-                                img,
-                                tag,
-                                (rx + 4, max(18, ry - 6)),
-                                cv2.FONT_HERSHEY_SIMPLEX,
-                                0.45,
-                                color,
-                                1,
-                                cv2.LINE_AA,
-                            )
-                        except Exception:
-                            pass
-
-                    success, encoded = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 60])
-                    if success:
-                        frame_ts = getattr(frame, "timestamp", time.time())
-                        now = time.time()
-                        frame_age_ms = max(0.0, (now - frame_ts) * 1000)
-                        header = (
-                            f"--frame\r\n"
-                            f"Content-Type: image/jpeg\r\n"
-                            f"X-Frame-ID: {frame.frame_id}\r\n"
-                            f"X-Capture-Timestamp: {frame_ts:.3f}\r\n"
-                            f"X-Frame-Age-Ms: {frame_age_ms:.1f}\r\n\r\n"
-                        ).encode("ascii")
-                        chunk = header + encoded.tobytes() + b"\r\n"
-                        yield chunk
-                await asyncio.sleep(
-                    0.005
-                )  # Responsive check for next captured frame (low-latency 5ms tick)
+                    await asyncio.sleep(0.01)
+                    continue
+                last_frame_id = frame.frame_id
+                next_send = now + 1.0 / PREVIEW_STREAM_MAX_FPS
+                jpeg = _preview_jpeg(frame, progress)
+                if jpeg is None:
+                    continue
+                captured = getattr(frame, "timestamp", time.time())
+                header = (
+                    f"--frame\r\n"
+                    f"Content-Type: image/jpeg\r\n"
+                    f"Content-Length: {len(jpeg)}\r\n"
+                    f"X-Frame-ID: {frame.frame_id}\r\n"
+                    f"X-Capture-Timestamp: {captured:.3f}\r\n"
+                    f"X-Frame-Age-Ms: {max(0.0, (time.time() - captured) * 1000):.1f}\r\n\r\n"
+                ).encode("ascii")
+                yield header + jpeg + b"\r\n"
+                frames += 1
         except asyncio.CancelledError:
             pass
+        finally:
+            # Warning level so the delivered frame rate reaches the robot journal.
+            seconds = time.monotonic() - opened
+            logger.warning(
+                "Camera preview ended: frames=%d duration=%.1fs fps=%.1f replaced=%s",
+                frames,
+                seconds,
+                frames / seconds if seconds > 0 else 0.0,
+                registration.replaced,
+            )
 
-    return StreamingResponse(
+    return _PreviewStreamingResponse(
         frame_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={

@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { useAuth } from "@/features/auth/use-auth";
 import type { PersonProfile } from "./types";
 import { commitConflictWarning, duplicateFaceWarning } from "./duplicate-warning";
+import { createLagGuard, createMjpegParser } from "./mjpeg";
 
 interface EnrollmentProgress {
   session_id: string;
@@ -56,7 +57,10 @@ interface CaptureStatus {
 
 const POLL_INTERVAL_MS = 1000;
 const POLL_TIMEOUT_MS = 8000;
-
+const PREVIEW_MAX_LAG_SECONDS = 2.5;
+// A connection that is always slow must not be reopened continuously.
+const PREVIEW_MIN_CONNECTION_MS = 5000;
+const PREVIEW_RETRY_MS = 500;
 interface EnrollmentDialogProps {
   person: PersonProfile | null;
   open: boolean;
@@ -83,7 +87,9 @@ function EnrollmentDialogContent({
   const { user, loading: authLoading } = useAuth();
 
   const [progress, setProgress] = useState<EnrollmentProgress | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [streaming, setStreaming] = useState(false);
+  const [hasFrame, setHasFrame] = useState(false);
+  const previewRef = useRef<HTMLImageElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -92,7 +98,6 @@ function EnrollmentDialogContent({
   const [lastFeedback, setLastFeedback] = useState<string | null>(null);
 
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
   // Bumped whenever polling stops, so late responses from an older session are ignored.
   const pollGenerationRef = useRef(0);
   const startedRef = useRef(false);
@@ -122,50 +127,79 @@ function EnrollmentDialogContent({
     return headers;
   }, [user]);
 
-  // Connect to the continuous hardware-accelerated MJPEG stream (17+ FPS)
-  const connectStream = useCallback(async (force = false) => {
-    if (!activeRef.current || !user || authLoading) return;
-    if (previewUrl && !force) return;
-    try {
-      const token = await user.getIdToken();
-      if (!activeRef.current) return;
-      const url = `/api/dh360/persons/${person.person_id}/enrollment/sessions/stream?token=${encodeURIComponent(token)}&_t=${Date.now()}`;
-      setPreviewUrl(url);
-    } catch (err) {
-      console.warn("[EnrollmentDialog] Failed to obtain token for stream:", err);
-      if (activeRef.current) {
-        reconnectTimerRef.current = setTimeout(() => {
-          void connectStream(true);
-        }, 1500);
-      }
-    }
-  }, [user, authLoading, person.person_id, previewUrl]);
-
-  // Reconnect stream if connection drops or network glitches
-  const handleStreamError = useCallback(() => {
-    if (!activeRef.current) return;
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-    }
-    reconnectTimerRef.current = setTimeout(() => {
-      void connectStream(true);
-    }, 500);
-  }, [connectStream]);
-
-  // Start continuous stream on mount and clean up on unmount
   useEffect(() => {
     activeRef.current = true;
-    if (user && !authLoading) {
-      void connectStream();
-    }
     return () => {
       activeRef.current = false;
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
+    };
+  }, []);
+
+  // Live preview: one connection, newest frame only, closed as soon as it is not needed.
+  useEffect(() => {
+    if (!streaming || !user) return;
+    const dialog = new AbortController();
+    const viewer = Math.random().toString(36).slice(2);
+    const isLagging = createLagGuard(PREVIEW_MAX_LAG_SECONDS);
+    let shownUrl: string | null = null;
+
+    const show = (jpeg: Uint8Array<ArrayBuffer>) => {
+      const image = previewRef.current;
+      if (!image) return;
+      const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+      image.src = url;
+      if (shownUrl) URL.revokeObjectURL(shownUrl);
+      shownUrl = url;
+      setHasFrame(true);
+    };
+
+    const readStream = async (connection: AbortController) => {
+      const token = await user.getIdToken();
+      const res = await fetch(
+        `/api/dh360/persons/${person.person_id}/enrollment/sessions/stream?viewer=${viewer}`,
+        {
+          headers: { Authorization: `Bearer ${token}`, Accept: "multipart/x-mixed-replace" },
+          cache: "no-store",
+          signal: connection.signal,
+        }
+      );
+      if (!res.ok || !res.body) return;
+      const openedAt = Date.now();
+      const parse = createMjpegParser();
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        // Frames that arrived together are already old except the last one.
+        const frame = parse(value).at(-1);
+        if (!frame) continue;
+        show(frame.jpeg);
+        const lagging = isLagging(frame.capturedAt, Date.now());
+        if (lagging && Date.now() - openedAt > PREVIEW_MIN_CONNECTION_MS) return;
       }
     };
-  }, [user, authLoading, connectStream]);
+
+    void (async () => {
+      while (!dialog.signal.aborted) {
+        const connection = new AbortController();
+        const close = () => connection.abort();
+        dialog.signal.addEventListener("abort", close, { once: true });
+        try {
+          await readStream(connection);
+        } catch {
+          // Closed or interrupted; reconnect below unless the dialog is done.
+        }
+        connection.abort();
+        dialog.signal.removeEventListener("abort", close);
+        await new Promise((resolve) => setTimeout(resolve, PREVIEW_RETRY_MS));
+      }
+    })();
+
+    return () => {
+      dialog.abort();
+      if (shownUrl) URL.revokeObjectURL(shownUrl);
+      setHasFrame(false);
+    };
+  }, [streaming, user, person.person_id]);
 
   // Polling stops with the dialog; the robot then cancels an unwatched capture.
   useEffect(() => stopPolling, [stopPolling]);
@@ -192,6 +226,9 @@ function EnrollmentDialogContent({
       setIsPaused(phase === "paused");
       setSaving(phase === "saving");
 
+      if (phase === "completed" || phase === "failed" || phase === "cancelled") {
+        setStreaming(false);
+      }
       if (phase === "completed") {
         setError(null);
         setSuccess(true);
@@ -313,7 +350,7 @@ function EnrollmentDialogContent({
           return;
         }
         setProgress(data);
-        void connectStream();
+        setStreaming(true);
         startPolling();
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : t("enrollFailed"));
@@ -322,7 +359,7 @@ function EnrollmentDialogContent({
         setLoading(false);
       }
     },
-    [getHeaders, person.person_id, person.consent_status, connectStream, sendCancel, startPolling, t]
+    [getHeaders, person.person_id, person.consent_status, sendCancel, startPolling, t]
   );
 
   // Auto-start session immediately when modal opens (once, never again after a failure)
@@ -356,6 +393,7 @@ function EnrollmentDialogContent({
   // Restart session from 0
   const restartSession = useCallback(async () => {
     stopPolling();
+    setStreaming(false);
     setError(null);
     setProgress(null);
     setIsPaused(false);
@@ -368,11 +406,7 @@ function EnrollmentDialogContent({
   const cancelSession = useCallback(() => {
     activeRef.current = false;
     stopPolling();
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    setPreviewUrl(null);
+    setStreaming(false);
     onClose();
     // Notify the robot in the background (fire-and-forget)
     void sendCancel();
@@ -568,19 +602,17 @@ function EnrollmentDialogContent({
 
               {/* Live Camera Preview with Head-Up Display (HUD) */}
               <div className="relative aspect-[4/3] max-h-[360px] w-full mx-auto overflow-hidden rounded-2xl bg-slate-950 border border-sky-300/60 shadow-inner flex items-center justify-center group">
-                {previewUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={previewUrl}
-                    alt="Robot camera live preview"
-                    className="h-full w-full object-contain"
-                    onError={handleStreamError}
-                  />
-                ) : (
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  ref={previewRef}
+                  alt="Robot camera live preview"
+                  className={`h-full w-full object-contain ${hasFrame ? "" : "hidden"}`}
+                />
+                {!hasFrame && (
                   <div className="text-center p-4">
                     <Loader2 className="mx-auto size-8 animate-spin text-sky-400 mb-2" />
                     <p className="text-xs font-medium text-sky-200">
-                      {loading ? t("autoCapturing") : t("noCamera")}
+                      {loading || streaming ? t("autoCapturing") : t("noCamera")}
                     </p>
                   </div>
                 )}
