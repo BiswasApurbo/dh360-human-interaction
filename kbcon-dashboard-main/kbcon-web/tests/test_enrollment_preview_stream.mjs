@@ -1,6 +1,6 @@
 /** The preview parser must rebuild frames from arbitrary chunks and notice queued-up lag. */
 import assert from "node:assert/strict";
-import { createLagGuard, createMjpegParser } from "../src/features/people/mjpeg.ts";
+import { createLagGuard, createMjpegParser, createPreviewStats } from "../src/features/people/mjpeg.ts";
 
 const part = (bytes, timestamp) =>
   Buffer.concat([
@@ -33,3 +33,22 @@ assert.equal(isLagging(101, (101 + skew + 2.0) * 1000), false);
 assert.equal(isLagging(102, (102 + skew + 4.0) * 1000), true);
 assert.equal(isLagging(110, (110 + skew + 0.8) * 1000), false);
 console.log("PASS preview lag detection ignores clock differences");
+
+let clock = 1_000_000;
+const stats = createPreviewStats(() => clock);
+stats.connected();
+assert.equal(stats.take(), null);
+for (let i = 0; i < 10; i += 1) {
+  clock += 500;
+  stats.frame(8000, (clock - 300) / 1000);
+  stats.drawn();
+}
+assert.deepEqual(stats.take(), {
+  pv_fps: "2.0",
+  pv_shown_fps: "2.0",
+  pv_kbps: "16",
+  pv_age_ms: "300",
+  pv_gap_ms: "500",
+  pv_conns: "1",
+});
+console.log("PASS browser preview report");

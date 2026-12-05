@@ -165,6 +165,12 @@ def start_enrollment_session(
 def get_enrollment_session(
     person_id: str,
     request: Request,
+    pv_fps: float | None = None,
+    pv_shown_fps: float | None = None,
+    pv_kbps: float | None = None,
+    pv_age_ms: float | None = None,
+    pv_gap_ms: float | None = None,
+    pv_conns: int | None = None,
     _operator: OperatorPrincipal = _enrollment_manage,
 ) -> dict[str, Any]:
     """Return the current progress of the active enrollment session for a person.
@@ -178,6 +184,17 @@ def get_enrollment_session(
         profile = service.get_person(person_id)
         if profile is None or getattr(profile, "tenant_id", None) != tenant_id:
             raise EntityNotFoundError("enrollment_session", person_id)
+    if pv_fps is not None:
+        # What the operator's browser really received; numbers only.
+        logger.warning(
+            "Browser preview: fps=%.1f shown_fps=%s kB/s=%s age_ms=%s max_gap_ms=%s connections=%s",
+            pv_fps,
+            pv_shown_fps,
+            pv_kbps,
+            pv_age_ms,
+            pv_gap_ms,
+            pv_conns,
+        )
     run = service.get_enrollment_capture(person_id)
     if run is not None:
         return _capture_response(run[0].to_dict(), run[1], _operator)

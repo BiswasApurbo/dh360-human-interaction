@@ -59,3 +59,50 @@ export function createLagGuard(maxLagSeconds: number): (capturedAt: number, nowM
     return delay - quickest > maxLagSeconds;
   };
 }
+
+/** What the browser actually received and drew since the last report. */
+export function createPreviewStats(now: () => number = Date.now) {
+  let since = now();
+  let received = 0;
+  let shown = 0;
+  let bytes = 0;
+  let ageMs = 0;
+  let maxGapMs = 0;
+  let connections = 0;
+  let lastFrameAt = since;
+
+  return {
+    connected() {
+      connections += 1;
+    },
+    frame(size: number, capturedAt: number) {
+      const at = now();
+      received += 1;
+      bytes += size;
+      // Needs both clocks to be network-synchronised, which they normally are.
+      ageMs += at - capturedAt * 1000;
+      maxGapMs = Math.max(maxGapMs, at - lastFrameAt);
+      lastFrameAt = at;
+    },
+    drawn() {
+      shown += 1;
+    },
+    /** Query parameters for the next report, or null if the window is still short. */
+    take(minSeconds = 5): Record<string, string> | null {
+      const at = now();
+      const seconds = (at - since) / 1000;
+      if (seconds < minSeconds) return null;
+      const report = {
+        pv_fps: (received / seconds).toFixed(1),
+        pv_shown_fps: (shown / seconds).toFixed(1),
+        pv_kbps: (bytes / seconds / 1000).toFixed(0),
+        pv_age_ms: (received ? ageMs / received : 0).toFixed(0),
+        pv_gap_ms: Math.max(maxGapMs, at - lastFrameAt).toFixed(0),
+        pv_conns: String(connections),
+      };
+      since = at;
+      received = shown = bytes = ageMs = maxGapMs = connections = 0;
+      return report;
+    },
+  };
+}

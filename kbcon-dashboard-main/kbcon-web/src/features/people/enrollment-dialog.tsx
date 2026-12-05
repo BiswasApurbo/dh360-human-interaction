@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { useAuth } from "@/features/auth/use-auth";
 import type { PersonProfile } from "./types";
 import { commitConflictWarning, duplicateFaceWarning } from "./duplicate-warning";
-import { createLagGuard, createMjpegParser } from "./mjpeg";
+import { createLagGuard, createMjpegParser, createPreviewStats } from "./mjpeg";
 
 interface EnrollmentProgress {
   session_id: string;
@@ -90,6 +90,7 @@ function EnrollmentDialogContent({
   const [streaming, setStreaming] = useState(false);
   const [hasFrame, setHasFrame] = useState(false);
   const previewRef = useRef<HTMLImageElement | null>(null);
+  const statsRef = useRef<ReturnType<typeof createPreviewStats> | null>(null);
   const [loading, setLoading] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -141,6 +142,8 @@ function EnrollmentDialogContent({
     const viewer = Math.random().toString(36).slice(2);
     const isLagging = createLagGuard(PREVIEW_MAX_LAG_SECONDS);
     let shownUrl: string | null = null;
+    const stats = createPreviewStats();
+    statsRef.current = stats;
 
     const show = (jpeg: Uint8Array<ArrayBuffer>) => {
       const image = previewRef.current;
@@ -163,14 +166,17 @@ function EnrollmentDialogContent({
         }
       );
       if (!res.ok || !res.body) return;
+      stats.connected();
       const openedAt = Date.now();
       const parse = createMjpegParser();
       const reader = res.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
         if (done) return;
+        const frames = parse(value);
+        for (const each of frames) stats.frame(each.jpeg.length, each.capturedAt);
         // Frames that arrived together are already old except the last one.
-        const frame = parse(value).at(-1);
+        const frame = frames.at(-1);
         if (!frame) continue;
         show(frame.jpeg);
         const lagging = isLagging(frame.capturedAt, Date.now());
@@ -196,6 +202,7 @@ function EnrollmentDialogContent({
 
     return () => {
       dialog.abort();
+      statsRef.current = null;
       if (shownUrl) URL.revokeObjectURL(shownUrl);
       setHasFrame(false);
     };
@@ -290,7 +297,9 @@ function EnrollmentDialogContent({
       let keepPolling = true;
       try {
         const headers = await getHeaders();
-        const res = await fetch(`/api/dh360/persons/${person.person_id}/enrollment/sessions`, {
+        const report = statsRef.current?.take();
+        const query = report ? `?${new URLSearchParams(report)}` : "";
+        const res = await fetch(`/api/dh360/persons/${person.person_id}/enrollment/sessions${query}`, {
           headers,
           cache: "no-store",
           signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
@@ -605,6 +614,7 @@ function EnrollmentDialogContent({
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   ref={previewRef}
+                  onLoad={() => statsRef.current?.drawn()}
                   alt="Robot camera live preview"
                   className={`h-full w-full object-contain ${hasFrame ? "" : "hidden"}`}
                 />
