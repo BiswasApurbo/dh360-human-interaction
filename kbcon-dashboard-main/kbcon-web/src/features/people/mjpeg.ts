@@ -1,10 +1,12 @@
 /**
  * Reading the robot's multipart JPEG preview by hand, so the dashboard can show only
- * the newest frame and drop a connection that has queued up old ones.
+ * the newest frame and confirm what it received.
  */
 
 export interface MjpegFrame {
   jpeg: Uint8Array<ArrayBuffer>;
+  /** Number to confirm back to the robot. */
+  sequence: number;
   /** Robot clock, seconds. */
   capturedAt: number;
 }
@@ -39,24 +41,12 @@ export function createMjpegParser(): (chunk: Uint8Array) => MjpegFrame[] {
       if (pending.length < start + length) break;
       frames.push({
         jpeg: pending.slice(start, start + length),
+        sequence: Number(/X-Seq: (\d+)/i.exec(header)?.[1] ?? 0),
         capturedAt: Number(/X-Capture-Timestamp: ([\d.]+)/i.exec(header)?.[1] ?? 0),
       });
       pending = pending.slice(start + length);
     }
     return frames;
-  };
-}
-
-/**
- * Reports when frames arrive much later than the quickest one seen. Only differences
- * are compared, so the robot and browser clocks do not need to agree.
- */
-export function createLagGuard(maxLagSeconds: number): (capturedAt: number, nowMs: number) => boolean {
-  let quickest = Number.POSITIVE_INFINITY;
-  return (capturedAt, nowMs) => {
-    const delay = nowMs / 1000 - capturedAt;
-    quickest = Math.min(quickest, delay);
-    return delay - quickest > maxLagSeconds;
   };
 }
 
@@ -88,7 +78,7 @@ export function createPreviewStats(now: () => number = Date.now) {
       shown += 1;
     },
     /** Query parameters for the next report, or null if the window is still short. */
-    take(minSeconds = 5): Record<string, string> | null {
+    take(minSeconds = 3): Record<string, string> | null {
       const at = now();
       const seconds = (at - since) / 1000;
       if (seconds < minSeconds) return null;

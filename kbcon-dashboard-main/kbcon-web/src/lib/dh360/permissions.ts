@@ -107,6 +107,13 @@ export const ALLOWED_DH360_RULES: RouteRule[] = [
     scope: "enrollment:manage",
   },
   {
+    name: "enrollment_preview_ack",
+    pattern: /^\/persons\/([A-Za-z0-9_-]+)\/enrollment\/sessions\/preview-ack\/?$/,
+    allowedMethods: ["POST"],
+    minRole: "admin",
+    scope: "enrollment:manage",
+  },
+  {
     name: "enrollment_session_step",
     pattern: /^\/persons\/([A-Za-z0-9_-]+)\/enrollment\/sessions\/step\/?$/,
     allowedMethods: ["POST"],

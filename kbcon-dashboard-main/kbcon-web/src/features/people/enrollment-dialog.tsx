@@ -19,7 +19,8 @@ import { Button } from "@/components/ui/button";
 import { useAuth } from "@/features/auth/use-auth";
 import type { PersonProfile } from "./types";
 import { commitConflictWarning, duplicateFaceWarning } from "./duplicate-warning";
-import { createLagGuard, createMjpegParser, createPreviewStats } from "./mjpeg";
+import { createPreviewStats } from "./mjpeg";
+import { runPreview } from "./preview-client";
 
 interface EnrollmentProgress {
   session_id: string;
@@ -57,10 +58,6 @@ interface CaptureStatus {
 
 const POLL_INTERVAL_MS = 1000;
 const POLL_TIMEOUT_MS = 8000;
-const PREVIEW_MAX_LAG_SECONDS = 2.5;
-// A connection that is always slow must not be reopened continuously.
-const PREVIEW_MIN_CONNECTION_MS = 5000;
-const PREVIEW_RETRY_MS = 500;
 interface EnrollmentDialogProps {
   person: PersonProfile | null;
   open: boolean;
@@ -135,70 +132,29 @@ function EnrollmentDialogContent({
     };
   }, []);
 
-  // Live preview: one connection, newest frame only, closed as soon as it is not needed.
+  // Live preview: newest frame only, closed as soon as it is not needed.
   useEffect(() => {
     if (!streaming || !user) return;
     const dialog = new AbortController();
-    const viewer = Math.random().toString(36).slice(2);
-    const isLagging = createLagGuard(PREVIEW_MAX_LAG_SECONDS);
-    let shownUrl: string | null = null;
     const stats = createPreviewStats();
     statsRef.current = stats;
+    let shownUrl: string | null = null;
 
-    const show = (jpeg: Uint8Array<ArrayBuffer>) => {
-      const image = previewRef.current;
-      if (!image) return;
-      const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
-      image.src = url;
-      if (shownUrl) URL.revokeObjectURL(shownUrl);
-      shownUrl = url;
-      setHasFrame(true);
-    };
-
-    const readStream = async (connection: AbortController) => {
-      const token = await user.getIdToken();
-      const res = await fetch(
-        `/api/dh360/persons/${person.person_id}/enrollment/sessions/stream?viewer=${viewer}`,
-        {
-          headers: { Authorization: `Bearer ${token}`, Accept: "multipart/x-mixed-replace" },
-          cache: "no-store",
-          signal: connection.signal,
-        }
-      );
-      if (!res.ok || !res.body) return;
-      stats.connected();
-      const openedAt = Date.now();
-      const parse = createMjpegParser();
-      const reader = res.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        const frames = parse(value);
-        for (const each of frames) stats.frame(each.jpeg.length, each.capturedAt);
-        // Frames that arrived together are already old except the last one.
-        const frame = frames.at(-1);
-        if (!frame) continue;
-        show(frame.jpeg);
-        const lagging = isLagging(frame.capturedAt, Date.now());
-        if (lagging && Date.now() - openedAt > PREVIEW_MIN_CONNECTION_MS) return;
-      }
-    };
-
-    void (async () => {
-      while (!dialog.signal.aborted) {
-        const connection = new AbortController();
-        const close = () => connection.abort();
-        dialog.signal.addEventListener("abort", close, { once: true });
-        try {
-          await readStream(connection);
-        } catch {
-          // Closed or interrupted; reconnect below unless the dialog is done.
-        }
-        connection.abort();
-        dialog.signal.removeEventListener("abort", close);
-        await new Promise((resolve) => setTimeout(resolve, PREVIEW_RETRY_MS));
-      }
-    })();
+    void runPreview({
+      sessionsUrl: `/api/dh360/persons/${person.person_id}/enrollment/sessions`,
+      getHeaders: async () => ({ Authorization: `Bearer ${await user.getIdToken()}` }),
+      stats,
+      signal: dialog.signal,
+      onFrame: (jpeg) => {
+        const image = previewRef.current;
+        if (!image) return;
+        const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+        image.src = url;
+        if (shownUrl) URL.revokeObjectURL(shownUrl);
+        shownUrl = url;
+        setHasFrame(true);
+      },
+    });
 
     return () => {
       dialog.abort();
@@ -297,9 +253,7 @@ function EnrollmentDialogContent({
       let keepPolling = true;
       try {
         const headers = await getHeaders();
-        const report = statsRef.current?.take();
-        const query = report ? `?${new URLSearchParams(report)}` : "";
-        const res = await fetch(`/api/dh360/persons/${person.person_id}/enrollment/sessions${query}`, {
+        const res = await fetch(`/api/dh360/persons/${person.person_id}/enrollment/sessions`, {
           headers,
           cache: "no-store",
           signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
