@@ -25,6 +25,7 @@ import numpy as np
 
 from dh360_hi.application.config import HumanInteractionConfig
 from dh360_hi.application.coordinator import InteractionCoordinator
+from dh360_hi.application.enrollment_capture import EnrollmentCaptureRun
 from dh360_hi.application.health import ServiceHealthSnapshot, evaluate_service_health
 from dh360_hi.backend.exceptions import (
     PersonNotFoundError,
@@ -127,6 +128,7 @@ class HumanInteractionService:
         self._enrollment_controller = enrollment_controller
         self._enrollment_capture: FrameSource | None = None
         self._latest_enrollment_frame: Frame | None = None
+        self._capture_run: EnrollmentCaptureRun | None = None
         self._config = config or HumanInteractionConfig()
         self._lock = threading.RLock()
         self._person_mutation_lock = threading.Lock()
@@ -857,6 +859,7 @@ class HumanInteractionService:
             raise ServiceUnavailableError("enrollment", msg)
 
         with self._lock:
+            self._require_no_capture_run()
             frame: Frame | None = None
             if self._enrollment_capture is not None:
                 try:
@@ -926,8 +929,21 @@ class HumanInteractionService:
             msg = "FaceEnrollmentController is not configured"
             raise ServiceUnavailableError("enrollment", msg)
         with self._lock:
-            progress = self._enrollment_controller.resume_session()
-            return EnrollmentProgressDTO.from_progress(progress)
+            progress = EnrollmentProgressDTO.from_progress(
+                self._enrollment_controller.resume_session()
+            )
+            if self._capture_run is not None:
+                self._capture_run.resume(progress)
+            return progress
+
+    def pause_enrollment_capture(self) -> EnrollmentProgressDTO:
+        """Hold the robot-side capture loop without discarding accepted samples."""
+        with self._lock:
+            run = self._capture_run
+            if run is None or not run.is_active:
+                raise ConflictAppError("No robot enrollment capture is running")
+            run.pause()
+            return run.progress
 
     def cancel_enrollment(self, reason: str = "User cancelled") -> bool:
         """Cancel an in-progress face enrollment session without persisting samples.
@@ -945,10 +961,135 @@ class HumanInteractionService:
             msg = "FaceEnrollmentController is not configured"
             raise ServiceUnavailableError("enrollment", msg)
         with self._lock:
-            _ = reason
+            run = self._capture_run
+            if run is not None and run.is_active:
+                if not run.request_cancel(reason):
+                    raise ConflictAppError("Enrollment is already being saved")
+                self._discard_capture_session(run.session_id)
+                return True
             self._enrollment_controller.cancel_session()
             self._release_enrollment_capture()
             return True
+
+    # ------------------------------------------------------------------
+    # Robot-side capture loop
+    # ------------------------------------------------------------------
+
+    def start_enrollment_capture(
+        self,
+        person_id: str,
+        mode: str = "add_samples",
+        capture_source: FrameSource | None = None,
+    ) -> EnrollmentProgressDTO:
+        """Start a session that the robot captures and commits by itself.
+
+        Repeating the request while the same person and mode are being captured
+        returns the running session instead of starting a second one.
+
+        Raises:
+            ConflictAppError: If another enrollment is running or being saved.
+            ServiceUnavailableError: If enrollment or the camera is unavailable.
+        """
+        controller = self._enrollment_controller
+        if controller is None:
+            msg = "FaceEnrollmentController is not configured"
+            raise ServiceUnavailableError("enrollment", msg)
+
+        with self._lock:
+            run = self._capture_run
+            if run is not None and run.is_active:
+                if run.person_id != person_id:
+                    msg = "An enrollment session is already active for another person"
+                    raise ConflictAppError(msg)
+                if run.mode == mode:
+                    run.touch()
+                    return run.progress
+                self.cancel_enrollment("Restarting enrollment session")
+            current = controller.current_progress
+            if current is not None:
+                if current.person_id != person_id and controller.is_active:
+                    msg = "An enrollment session is already active for another person"
+                    raise ConflictAppError(msg)
+                self.cancel_enrollment("Restarting enrollment session")
+
+            progress = self.start_enrollment(
+                person_id=person_id, mode=mode, capture_source=capture_source
+            )
+            settings = controller.config
+            run = EnrollmentCaptureRun(
+                progress,
+                next_frame=self._next_capture_frame,
+                process=self._process_capture_frame,
+                commit=self.commit_enrollment,
+                has_session=self._has_capture_session,
+                discard=self._discard_capture_session,
+                attempt_interval_seconds=max(
+                    settings.min_sample_interval_seconds,
+                    settings.timeout_seconds / settings.max_attempts,
+                ),
+            )
+            self._capture_run = run
+            run.start()
+            return progress
+
+    def get_enrollment_capture(
+        self, person_id: str
+    ) -> tuple[EnrollmentProgressDTO, dict[str, Any]] | None:
+        """Progress and outcome of the latest robot-side capture for a person.
+
+        Reading it also tells the capture loop its operator is still connected.
+        """
+        run = self._capture_run
+        if run is None or run.person_id != person_id:
+            return None
+        run.touch()
+        # Status first: a phase that has moved on never pairs with older progress.
+        status = run.status()
+        return run.progress, status
+
+    def _require_no_capture_run(self) -> None:
+        run = self._capture_run
+        if run is not None and run.is_active and not run.owns_current_thread():
+            raise ConflictAppError("The robot is capturing and saving this enrollment")
+
+    def _next_capture_frame(self) -> Frame | None:
+        """Newest camera frame, without opening a second camera stream."""
+        capture = self._enrollment_capture
+        if capture is not None:
+            return capture.read()
+        if self._runtime is not None and self._runtime.is_running:
+            return self._runtime.latest_frame
+        return None
+
+    def _has_capture_session(self, session_id: str) -> bool:
+        controller = self._enrollment_controller
+        if controller is None:
+            return False
+        progress = controller.current_progress
+        return progress is not None and progress.session_id == session_id
+
+    def _process_capture_frame(self, session_id: str, frame: Frame) -> EnrollmentProgressDTO | None:
+        """Process one frame, or return None if that session no longer exists."""
+        with self._lock:
+            controller = self._enrollment_controller
+            run = self._capture_run
+            if (
+                controller is None
+                or run is None
+                or run.phase == "cancelled"
+                or not self._has_capture_session(session_id)
+            ):
+                return None
+            self._latest_enrollment_frame = frame
+            return EnrollmentProgressDTO.from_progress(controller.process_frame(frame))
+
+    def _discard_capture_session(self, session_id: str) -> None:
+        """Drop an unfinished session; never touches a different session."""
+        with self._lock:
+            controller = self._enrollment_controller
+            if controller is not None and self._has_capture_session(session_id):
+                controller.cancel_session()
+                self._release_enrollment_capture()
 
     def commit_enrollment(self) -> EnrollmentResultDTO:
         """Persist collected enrollment samples within a safe person-mutation barrier.
@@ -969,6 +1110,7 @@ class HumanInteractionService:
             msg = "FaceEnrollmentController is not configured"
             raise ServiceUnavailableError("enrollment", msg)
 
+        self._require_no_capture_run()
         prior_state = self._begin_person_mutation()
         resume_runtime = True
         mutation_started = False
@@ -1061,6 +1203,9 @@ class HumanInteractionService:
         """Retrieve current progress of the active enrollment session, if any."""
         if self._enrollment_controller is None:
             return None
+        run = self._capture_run
+        if run is not None and run.is_active:
+            return run.progress
         p = self._enrollment_controller.current_progress
         return EnrollmentProgressDTO.from_progress(p) if p is not None else None
 
@@ -1185,6 +1330,11 @@ class HumanInteractionService:
 
     def stop(self, timeout: float = 3.0) -> None:
         """Gracefully stop the runtime, terminate background workers, and release resources."""
+        # Joined before taking the locks the capture worker needs to finish.
+        run = self._capture_run
+        if run is not None:
+            run.request_cancel("The robot service is stopping.")
+            run.join(timeout)
         with self._person_mutation_lock, self._lock:
             if self._domain_sub_ids:
                 for sid in self._domain_sub_ids:

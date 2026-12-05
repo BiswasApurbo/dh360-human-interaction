@@ -139,7 +139,6 @@ class YuNetFaceDetector(BaseFaceDetector):
         self._top_k = int(top_k)
         self._backend_id = backend_id
         self._target_id = target_id
-        self._det_buffer: np.ndarray | None = None
 
         # On Linux/ARM platforms, clamp OpenCV DNN thread pool to 2 threads
         # to avoid thread oversubscription, context switching, and cache thrashing.
@@ -211,15 +210,9 @@ class YuNetFaceDetector(BaseFaceDetector):
                 resized_h -= 1
 
             det_size = (resized_w, resized_h)
-            with self._lock:
-                if (
-                    self._det_buffer is None
-                    or self._det_buffer.shape[:2] != (resized_h, resized_w)
-                    or self._det_buffer.dtype != np.uint8
-                ):
-                    self._det_buffer = np.empty((resized_h, resized_w, 3), dtype=np.uint8)
-                cv2.resize(image, det_size, dst=self._det_buffer, interpolation=cv2.INTER_LINEAR)
-                det_image = self._det_buffer
+            # A new array per call: recognition and enrollment share this detector,
+            # so a reused buffer could be overwritten by the other thread's frame.
+            det_image = cv2.resize(image, det_size, interpolation=cv2.INTER_LINEAR)
             scale_x = float(resized_w) / float(width)
             scale_y = float(resized_h) / float(height)
         else:

@@ -46,6 +46,10 @@ class _StubService:
     def get_enrollment_progress(self) -> EnrollmentProgressDTO | None:
         return self._progress
 
+    def get_enrollment_capture(self, person_id: str) -> Any:
+        _ = person_id
+        return None
+
     def get_latest_enrollment_frame(self) -> Any:
         return getattr(self, "_frame", None)
 

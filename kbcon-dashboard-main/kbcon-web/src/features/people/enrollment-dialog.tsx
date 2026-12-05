@@ -43,7 +43,19 @@ interface EnrollmentProgress {
   conflict_person_id?: string | null;
   conflict_display_name?: string | null;
   conflict_similarity?: number | null;
+  /** Present while, and after, the robot runs the capture loop itself. */
+  capture?: CaptureStatus;
 }
+
+interface CaptureStatus {
+  phase: "capturing" | "paused" | "saving" | "completed" | "failed" | "cancelled";
+  error?: string | null;
+  error_code?: string | null;
+  conflict_display_name?: string | null;
+}
+
+const POLL_INTERVAL_MS = 1000;
+const POLL_TIMEOUT_MS = 8000;
 
 interface EnrollmentDialogProps {
   person: PersonProfile | null;
@@ -70,38 +82,30 @@ function EnrollmentDialogContent({
   const t = useTranslations("People");
   const { user, loading: authLoading } = useAuth();
 
-  const [sessionActive, setSessionActive] = useState(false);
   const [progress, setProgress] = useState<EnrollmentProgress | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [committing, setCommitting] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const [lastFeedback, setLastFeedback] = useState<string | null>(null);
 
-  const isSteppingRef = useRef(false);
-  const stepTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const executeStepRef = useRef<(() => Promise<void>) | null>(null);
-  const isPausedRef = useRef(false);
-  const sessionActiveRef = useRef(false);
-  const isCompleteRef = useRef(false);
+  // Bumped whenever polling stops, so late responses from an older session are ignored.
+  const pollGenerationRef = useRef(0);
+  const startedRef = useRef(false);
+  const startingRef = useRef(false);
   const activeRef = useRef(true);
 
-  // Synchronize ref states
-  useEffect(() => {
-    isPausedRef.current = isPaused;
-  }, [isPaused]);
-
-  useEffect(() => {
-    sessionActiveRef.current = sessionActive;
-  }, [sessionActive]);
-
-  useEffect(() => {
-    isCompleteRef.current = !!progress?.is_complete || (progress?.samples_collected ?? 0) >= 30;
-  }, [progress]);
+  const stopPolling = useCallback(() => {
+    pollGenerationRef.current += 1;
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
 
   const getHeaders = useCallback(async (): Promise<HeadersInit> => {
     const headers: Record<string, string> = {
@@ -160,102 +164,64 @@ function EnrollmentDialogContent({
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
       }
-      if (stepTimerRef.current) {
-        clearTimeout(stepTimerRef.current);
-        stepTimerRef.current = null;
-      }
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-        abortControllerRef.current = null;
-      }
     };
   }, [user, authLoading, connectStream]);
 
-  // Schedule next step via stable ref callback
-  const scheduleNextStep = useCallback((delayMs: number) => {
-    if (stepTimerRef.current) {
-      clearTimeout(stepTimerRef.current);
-      stepTimerRef.current = null;
-    }
-    stepTimerRef.current = setTimeout(() => {
-      if (activeRef.current && executeStepRef.current) {
-        void executeStepRef.current();
-      }
-    }, delayMs);
-  }, []);
+  // Polling stops with the dialog; the robot then cancels an unwatched capture.
+  useEffect(() => stopPolling, [stopPolling]);
 
-  // Step capture function: evaluates 1 frame on backend
-  const executeStep = useCallback(async (): Promise<void> => {
-    if (
-      !activeRef.current ||
-      isSteppingRef.current ||
-      isPausedRef.current ||
-      !sessionActiveRef.current ||
-      isCompleteRef.current
-    ) {
-      return;
-    }
-
-    isSteppingRef.current = true;
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
+  const sendCancel = useCallback(async () => {
     try {
       const headers = await getHeaders();
-      if (!activeRef.current || controller.signal.aborted) return;
+      await fetch(`/api/dh360/persons/${person.person_id}/enrollment/sessions/cancel`, {
+        method: "POST",
+        headers,
+        keepalive: true,
+      });
+    } catch {
+      // The robot also cancels on its own once progress stops being read.
+    }
+  }, [getHeaders, person.person_id]);
 
-      const res = await fetch(
-        `/api/dh360/persons/${person.person_id}/enrollment/sessions/step`,
-        {
-          method: "POST",
-          headers,
-          signal: controller.signal,
-        }
-      );
-
-      if (!activeRef.current || controller.signal.aborted) return;
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        if (res.status === 404 || res.status === 409) {
-          // Session expired or cancelled on server
-          setError(errData.detail || errData.error || t("enrollFailed"));
-          setSessionActive(false);
-          return;
-        }
-        // Non-terminal error, schedule retry
-        scheduleNextStep(400);
-        return;
-      }
-
-      const data: EnrollmentProgress = await res.json();
-      if (!activeRef.current || controller.signal.aborted) return;
+  /** Show the robot's latest state. Returns false once there is nothing left to poll. */
+  const applyProgress = useCallback(
+    (data: EnrollmentProgress): boolean => {
       setProgress(data);
+      const capture = data.capture;
+      const phase = capture?.phase ?? "capturing";
+      setIsPaused(phase === "paused");
+      setSaving(phase === "saving");
 
-      const isFinished = data.is_complete || data.samples_collected >= (data.target_samples || 30);
-      if (isFinished) {
-        setLastFeedback(t("allCompletedReady"));
-        return;
+      if (phase === "completed") {
+        setError(null);
+        setSuccess(true);
+        onSuccess();
+        setTimeout(onClose, 1600);
+        return false;
+      }
+      if (phase === "failed" || phase === "cancelled") {
+        const warning = commitConflictWarning(t, { details: capture });
+        setError(warning || capture?.error || t("enrollFailed"));
+        setLastFeedback(null);
+        return false;
       }
 
-      // Determine real-time feedback and dynamic delay
-      let nextDelayMs = 250;
-      if (data.last_rejection_reason === "identity_conflict") {
-        const msg = duplicateFaceWarning(t, data.conflict_display_name);
-        setLastFeedback(msg);
-        setError(msg);
-        setIsPaused(true);
-        return;
-      } else if (data.last_rejection_reason === "uncertain_identity") {
-        const msg = t("uncertainIdentityWarning");
-        setLastFeedback(msg);
-        setError(msg);
-        setIsPaused(true);
-        return;
+      const reason = data.last_rejection_reason;
+      const conflict =
+        reason === "identity_conflict"
+          ? duplicateFaceWarning(t, data.conflict_display_name)
+          : reason === "uncertain_identity"
+            ? t("uncertainIdentityWarning")
+            : null;
+      setError(conflict);
+
+      if (conflict) {
+        setLastFeedback(conflict);
+      } else if (phase === "saving" || data.is_complete) {
+        setLastFeedback(t("allCompletedReady"));
       } else if (!data.face_detected) {
         setLastFeedback(t("waitingForFace"));
-        nextDelayMs = 350; // Dynamic check when waiting for face
-      } else if (data.last_rejection_reason === "wrong_direction") {
+      } else if (reason === "wrong_direction" || reason === "direction_quota_full") {
         if (data.current_direction === "right") {
           setLastFeedback(t("turnRightHint"));
         } else if (data.current_direction === "left") {
@@ -263,272 +229,154 @@ function EnrollmentDialogContent({
         } else {
           setLastFeedback(t("lookFrontHint"));
         }
-        nextDelayMs = 220;
-      } else if (data.last_rejection_reason === "duplicate_sample") {
+      } else if (reason === "duplicate_sample") {
         setLastFeedback(t("duplicateHint"));
-        nextDelayMs = 200;
-      } else if (data.last_rejection_reason === "quality_rejected") {
+      } else if (reason === "quality_rejected") {
         setLastFeedback(t("lightingWarning"));
-        nextDelayMs = 250;
-      } else if (data.last_rejection_reason === "multiple_faces") {
+      } else if (reason === "multiple_faces") {
         setLastFeedback(t("multipleFacesWarning"));
-        nextDelayMs = 400;
       } else {
         setLastFeedback(t("holdSteady"));
-        nextDelayMs = 220;
       }
+      return true;
+    },
+    [onClose, onSuccess, t]
+  );
 
-      scheduleNextStep(nextDelayMs);
-    } catch (err: unknown) {
-      if ((err as Error)?.name === "AbortError") {
-        return;
-      }
-      if (activeRef.current) {
-        scheduleNextStep(500);
-      }
-    } finally {
-      isSteppingRef.current = false;
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-    }
-  }, [getHeaders, person.person_id, t, scheduleNextStep]);
+  // The robot captures on its own; the dashboard only reads progress.
+  const startPolling = useCallback(() => {
+    stopPolling();
+    const generation = pollGenerationRef.current;
+    let failures = 0;
 
-  // Keep executeStepRef in sync
-  useEffect(() => {
-    executeStepRef.current = executeStep;
-  }, [executeStep]);
+    const poll = async () => {
+      let keepPolling = true;
+      try {
+        const headers = await getHeaders();
+        const res = await fetch(`/api/dh360/persons/${person.person_id}/enrollment/sessions`, {
+          headers,
+          cache: "no-store",
+          signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
+        });
+        if (generation !== pollGenerationRef.current) return;
+        if (res.status === 404) {
+          // The robot no longer knows the session, for example after a restart.
+          setError(t("enrollFailed"));
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data: EnrollmentProgress = await res.json();
+        if (generation !== pollGenerationRef.current) return;
+        failures = 0;
+        keepPolling = applyProgress(data);
+      } catch {
+        if (generation !== pollGenerationRef.current) return;
+        failures += 1;
+        if (failures >= 3) setLastFeedback(t("connectionRetry"));
+      }
+      if (keepPolling) {
+        pollTimerRef.current = setTimeout(() => void poll(), POLL_INTERVAL_MS);
+      }
+    };
 
-  // Start or resume enrollment session
+    pollTimerRef.current = setTimeout(() => void poll(), POLL_INTERVAL_MS);
+  }, [applyProgress, getHeaders, person.person_id, stopPolling, t]);
+
+  // One request starts the capture on the robot
   const startSession = useCallback(
     async (mode: "replace" | "add_samples" = "replace") => {
       if (person.consent_status !== "granted") {
         setError("Biometric enrollment requires explicit granted consent.");
         return;
       }
+      if (startingRef.current) return;
+      startingRef.current = true;
       setLoading(true);
       setError(null);
       setIsPaused(false);
+      setSaving(false);
       try {
         const headers = await getHeaders();
-
-        // 1. Check if there is already an active session for this person
-        let activeData: EnrollmentProgress | null = null;
-        try {
-          const checkRes = await fetch(
-            `/api/dh360/persons/${person.person_id}/enrollment/sessions`,
-            { headers }
-          );
-          if (checkRes.ok) {
-            activeData = await checkRes.json();
-          }
-        } catch {
-          // No active session
+        const res = await fetch(`/api/dh360/persons/${person.person_id}/enrollment/sessions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ mode, auto_capture: true }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || errData.error || `HTTP ${res.status}`);
         }
-
-        // 2. If no active session for this person, start a new one
-        if (!activeData) {
-          // If a stale session exists for another entity, force clear it
-          try {
-            await fetch(`/api/dh360/persons/enrollment/sessions/current`, {
-              method: "DELETE",
-              headers,
-            });
-          } catch {
-            // Ignore if none active
-          }
-
-          let res = await fetch(
-            `/api/dh360/persons/${person.person_id}/enrollment/sessions`,
-            {
-              method: "POST",
-              headers,
-              body: JSON.stringify({ mode }),
-            }
-          );
-
-          if (res.status === 409) {
-            // Cancel any stale session and retry
-            await fetch(`/api/dh360/persons/enrollment/sessions/current`, {
-              method: "DELETE",
-              headers,
-            }).catch(() => {});
-            res = await fetch(
-              `/api/dh360/persons/${person.person_id}/enrollment/sessions`,
-              {
-                method: "POST",
-                headers,
-                body: JSON.stringify({ mode }),
-              }
-            );
-          }
-
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}));
-            throw new Error(errData.detail || errData.error || `HTTP ${res.status}`);
-          }
-          activeData = await res.json();
+        const data: EnrollmentProgress = await res.json();
+        if (!activeRef.current) {
+          // Closed while starting: do not leave the robot capturing.
+          void sendCancel();
+          return;
         }
-
-        if (activeData) {
-          setProgress(activeData);
-          setSessionActive(true);
-          sessionActiveRef.current = true;
-          // Ensure live stream is connected and start auto-capture loop
-          void connectStream();
-          scheduleNextStep(300);
-        }
+        setProgress(data);
+        void connectStream();
+        startPolling();
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : t("enrollFailed"));
       } finally {
+        startingRef.current = false;
         setLoading(false);
       }
     },
-    [getHeaders, person.person_id, person.consent_status, connectStream, scheduleNextStep, t]
+    [getHeaders, person.person_id, person.consent_status, connectStream, sendCancel, startPolling, t]
   );
 
-  // Auto-start session immediately when modal opens
+  // Auto-start session immediately when modal opens (once, never again after a failure)
   useEffect(() => {
-    if (!user || authLoading || sessionActive) return;
+    if (!user || authLoading || startedRef.current) return;
+    startedRef.current = true;
     void startSession("replace");
-  }, [user, authLoading, sessionActive, startSession]);
+  }, [user, authLoading, startSession]);
 
-  // Handle Pause / Resume toggle
+  // Pause or resume the robot's capture loop
   const togglePause = useCallback(async () => {
-    setIsPaused((prev) => {
-      if (prev) {
-        // Transitioning from paused → active:
-        // Clear stale error/feedback so the duplicate-pause banner disappears immediately
-        setError(null);
-        setLastFeedback(null);
-      }
-      return !prev;
-    });
-
-    // If currently paused, call the backend resume endpoint to clear conflict latches
-    if (isPausedRef.current) {
-      try {
-        const headers = await getHeaders();
-        await fetch(
-          `/api/dh360/persons/${person.person_id}/enrollment/sessions/resume`,
-          { method: "POST", headers }
-        ).catch(() => {});
-      } catch {
-        // Fire-and-forget: local scheduling proceeds even if the network call fails
-      }
-      scheduleNextStep(100);
+    const resuming = isPaused;
+    stopPolling();
+    setIsPaused(!resuming);
+    if (resuming) {
+      setError(null);
+      setLastFeedback(null);
     }
-  }, [getHeaders, person.person_id, scheduleNextStep]);
+    try {
+      const headers = await getHeaders();
+      await fetch(
+        `/api/dh360/persons/${person.person_id}/enrollment/sessions/${resuming ? "resume" : "pause"}`,
+        { method: "POST", headers }
+      );
+    } catch {
+      // The next poll shows the robot's real state.
+    }
+    startPolling();
+  }, [isPaused, getHeaders, person.person_id, startPolling, stopPolling]);
 
   // Restart session from 0
   const restartSession = useCallback(async () => {
-    if (stepTimerRef.current) {
-      clearTimeout(stepTimerRef.current);
-      stepTimerRef.current = null;
-    }
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
+    stopPolling();
     setError(null);
     setProgress(null);
     setIsPaused(false);
-    try {
-      const headers = await getHeaders();
-      await fetch(`/api/dh360/persons/${person.person_id}/enrollment/sessions/cancel`, {
-        method: "POST",
-        headers,
-      }).catch(() => {});
-    } catch {
-      // Ignore
-    }
+    setLastFeedback(null);
+    await sendCancel();
     void startSession("replace");
-  }, [getHeaders, person.person_id, startSession]);
+  }, [sendCancel, startSession, stopPolling]);
 
   // Instantaneous cancellation (< 10ms UI response)
   const cancelSession = useCallback(() => {
-    // 1. Halt any further stepped execution immediately
     activeRef.current = false;
-    sessionActiveRef.current = false;
-
-    // 2. Clear all active timers
-    if (stepTimerRef.current) {
-      clearTimeout(stepTimerRef.current);
-      stepTimerRef.current = null;
-    }
+    stopPolling();
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
-
-    // 3. Abort any in-flight /step request right away
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-
-    // 4. Detach camera stream and update local state
     setPreviewUrl(null);
-    setSessionActive(false);
-
-    // 5. Instantly close modal on the UI thread (< 10ms)
     onClose();
-
-    // 6. Asynchronously notify backend in background (fire-and-forget)
-    void (async () => {
-      try {
-        const headers = await getHeaders();
-        await fetch(
-          `/api/dh360/persons/${person.person_id}/enrollment/sessions/cancel`,
-          {
-            method: "POST",
-            headers,
-            keepalive: true,
-          }
-        );
-      } catch {
-        // Safe to ignore background cancellation error
-      }
-    })();
-  }, [getHeaders, person.person_id, onClose]);
-
-  // Commit session explicitly
-  const commitSession = useCallback(async () => {
-    if (stepTimerRef.current) {
-      clearTimeout(stepTimerRef.current);
-    }
-    setCommitting(true);
-    setError(null);
-    try {
-      const headers = await getHeaders();
-      const res = await fetch(
-        `/api/dh360/persons/${person.person_id}/enrollment/sessions/commit`,
-        {
-          method: "POST",
-          headers,
-        }
-      );
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const warning = commitConflictWarning(t, errData);
-        if (warning) {
-          setError(warning);
-          setLastFeedback(warning);
-          return;
-        }
-        throw new Error(errData.detail || t("enrollFailed"));
-      }
-      setSuccess(true);
-      setTimeout(() => {
-        onSuccess();
-        onClose();
-      }, 1600);
-    } catch (err: unknown) {
-      setError((err instanceof Error && err.message) || t("enrollFailed"));
-    } finally {
-      setCommitting(false);
-    }
-  }, [getHeaders, person.person_id, onSuccess, onClose, t]);
+    // Notify the robot in the background (fire-and-forget)
+    void sendCancel();
+  }, [onClose, sendCancel, stopPolling]);
 
   // Directional metrics
   const target = progress?.target_samples ?? 30;
@@ -544,7 +392,7 @@ function EnrollmentDialogContent({
   const isFrontDone = frontCount >= 10;
   const isRightDone = rightCount >= 10;
   const isLeftDone = leftCount >= 10;
-  const isReadyToSave = progress?.is_complete || collected >= target || (progress?.is_viable && collected >= 25);
+  const isReadyToSave = saving || !!progress?.is_complete;
 
   const getStageHeader = () => {
     if (isReadyToSave) {
@@ -949,30 +797,10 @@ function EnrollmentDialogContent({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={commitSession}
-                    disabled={!isReadyToSave || committing}
-                    className={`flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold text-white shadow-md transition-all ${
-                      isReadyToSave
-                        ? "bg-gradient-to-r from-emerald-500 to-emerald-600 shadow-emerald-300/80 hover:from-emerald-600 hover:to-emerald-700 ring-2 ring-emerald-400 ring-offset-2 animate-pulse"
-                        : "bg-slate-400 opacity-50 cursor-not-allowed"
-                    }`}
-                  >
-                    {committing ? (
-                      <>
-                        <Loader2 className="size-4 animate-spin" />
-                        <span>{t("saving")}</span>
-                      </>
-                    ) : (
-                      <>
-                        <UserCheck className="size-4" />
-                        <span>{t("commitEnrollment")}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
+                <p className="flex items-center gap-2 text-xs font-semibold text-sky-800" role="status">
+                  {saving && <Loader2 className="size-4 animate-spin" />}
+                  <span>{saving ? t("saving") : t("autoSaveNote")}</span>
+                </p>
               </div>
             </div>
           )}

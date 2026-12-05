@@ -128,6 +128,13 @@ export const ALLOWED_DH360_RULES: RouteRule[] = [
     scope: "enrollment:manage",
   },
   {
+    name: "enrollment_session_pause",
+    pattern: /^\/persons\/([A-Za-z0-9_-]+)\/enrollment\/sessions\/pause\/?$/,
+    allowedMethods: ["POST"],
+    minRole: "admin",
+    scope: "enrollment:manage",
+  },
+  {
     name: "enrollment_session_resume",
     pattern: /^\/persons\/([A-Za-z0-9_-]+)\/enrollment\/sessions\/resume\/?$/,
     allowedMethods: ["POST"],

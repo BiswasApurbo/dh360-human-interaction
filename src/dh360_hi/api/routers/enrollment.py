@@ -48,6 +48,40 @@ class EnrollmentStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["add_samples", "replace"] = "add_samples"
+    auto_capture: bool = False
+
+
+def _redact_progress(resp: dict[str, Any], operator: OperatorPrincipal) -> dict[str, Any]:
+    """Hide conflicting identity details from operators lacking PERSONS_READ."""
+    if resp.get("last_rejection_reason") == "identity_conflict":
+        resp["error_code"] = "DUPLICATE_FACE"
+    if operator.has_scope(OperatorScope.PERSONS_READ):
+        return resp
+    if resp.get("last_rejection_reason") in ("identity_conflict", "uncertain_identity"):
+        resp["last_rejection_details"] = (
+            "Potential duplicate identity detected. This face appears to match an existing "
+            "registered person. Enrollment has been paused pending identity verification."
+        )
+    resp["conflict_person_id"] = None
+    resp["conflict_display_name"] = None
+    resp["conflict_similarity"] = None
+    return resp
+
+
+def _capture_response(
+    progress: dict[str, Any], capture: dict[str, Any], operator: OperatorPrincipal
+) -> dict[str, Any]:
+    """Progress of a robot-side capture run, including its outcome."""
+    resp = _redact_progress(progress, operator)
+    if not operator.has_scope(OperatorScope.PERSONS_READ):
+        capture = {**capture, "conflict_display_name": None}
+        if capture.get("error_code"):
+            capture["error"] = (
+                "Potential duplicate identity detected. Enrollment has been blocked "
+                "pending identity verification."
+            )
+    resp["capture"] = capture
+    return resp
 
 
 def _get_service(request: Request) -> HumanInteractionService:
@@ -107,21 +141,19 @@ def start_enrollment_session(
     service = _get_service(request)
     tenant_id = request.headers.get("X-Tenant-ID")
     _require_person(service, person_id, tenant_id=tenant_id)
-    current = service.get_enrollment_progress()
-    if current is not None:
-        if current.person_id == person_id:
-            service.cancel_enrollment("Restarting enrollment session")
-        else:
-            raise ConflictAppError("An enrollment session is already active for another person")
+    if not payload.auto_capture:
+        current = service.get_enrollment_progress()
+        if current is not None:
+            if current.person_id == person_id:
+                service.cancel_enrollment("Restarting enrollment session")
+            else:
+                raise ConflictAppError("An enrollment session is already active for another person")
     runtime = getattr(service, "runtime", None)
     capture: FrameSource | None = None
     if runtime is None or not getattr(runtime, "is_running", False):
         capture = WebcamFrameSource(camera_index=service.config.camera_index)
-    progress = service.start_enrollment(
-        person_id=person_id,
-        mode=payload.mode,
-        capture_source=capture,
-    )
+    start = service.start_enrollment_capture if payload.auto_capture else service.start_enrollment
+    progress = start(person_id=person_id, mode=payload.mode, capture_source=capture)
     return progress.to_dict()
 
 
@@ -131,14 +163,25 @@ def get_enrollment_session(
     request: Request,
     _operator: OperatorPrincipal = _enrollment_manage,
 ) -> dict[str, Any]:
-    """Return the current progress of the active enrollment session for a person."""
+    """Return the current progress of the active enrollment session for a person.
+
+    For a robot-side capture this is the only request the dashboard repeats, and it
+    keeps answering with the outcome after the session has finished.
+    """
     service = _get_service(request)
     tenant_id = request.headers.get("X-Tenant-ID")
+    if tenant_id:
+        profile = service.get_person(person_id)
+        if profile is None or getattr(profile, "tenant_id", None) != tenant_id:
+            raise EntityNotFoundError("enrollment_session", person_id)
+    run = service.get_enrollment_capture(person_id)
+    if run is not None:
+        return _capture_response(run[0].to_dict(), run[1], _operator)
     _require_active_session(service, person_id, tenant_id=tenant_id)
     progress = service.get_enrollment_progress()
     if progress is None or progress.person_id != person_id:
         raise EntityNotFoundError("enrollment_session", person_id)
-    return progress.to_dict()
+    return _redact_progress(progress.to_dict(), _operator)
 
 
 @router.get("/{person_id}/enrollment/sessions/preview")
@@ -377,29 +420,20 @@ def step_enrollment_session(
     service = _get_service(request)
     tenant_id = request.headers.get("X-Tenant-ID")
     _require_active_session(service, person_id, tenant_id=tenant_id)
-    progress = service.step_enrollment()
-    resp = progress.to_dict()
-    if resp.get("last_rejection_reason") == "identity_conflict":
-        resp["error_code"] = "DUPLICATE_FACE"
+    return _redact_progress(service.step_enrollment().to_dict(), _operator)
 
-    # Redact sensitive conflict identity details if operator lacks PERSONS_READ scope
-    if not _operator.has_scope(OperatorScope.PERSONS_READ):
-        if resp.get("last_rejection_reason") in (
-            "identity_conflict",
-            "uncertain_identity",
-        ):
-            resp["conflict_person_id"] = None
-            resp["conflict_display_name"] = None
-            resp["conflict_similarity"] = None
-            resp["last_rejection_details"] = (
-                "Potential duplicate identity detected. This face appears to match an existing "
-                "registered person. Enrollment has been paused pending identity verification."
-            )
-        else:
-            resp["conflict_person_id"] = None
-            resp["conflict_display_name"] = None
-            resp["conflict_similarity"] = None
-    return resp
+
+@router.post("/{person_id}/enrollment/sessions/pause")
+def pause_enrollment_session(
+    person_id: str,
+    request: Request,
+    _operator: OperatorPrincipal = _enrollment_manage,
+) -> dict[str, Any]:
+    """Pause the robot-side capture loop, keeping the samples accepted so far."""
+    service = _get_service(request)
+    tenant_id = request.headers.get("X-Tenant-ID")
+    _require_active_session(service, person_id, tenant_id=tenant_id)
+    return _redact_progress(service.pause_enrollment_capture().to_dict(), _operator)
 
 
 @router.post("/{person_id}/enrollment/sessions/resume")
