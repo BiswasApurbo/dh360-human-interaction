@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import AsyncIterator
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
 
+from dh360_hi.api.preview_stream import (
+    PREVIEW_STREAM_MAX_FPS,
+    PREVIEW_STREAM_QUALITY,
+    PREVIEW_STREAM_WIDTH,
+    PreviewStreamingResponse,
+    register_viewer,
+)
 from dh360_hi.api.security import OperatorPrincipal, OperatorScope, require_scope
 from dh360_hi.edge.authorization_controller import AuthorizationController
 
@@ -198,9 +206,10 @@ def get_authorization_preview_frame(
 @router.get("/authorization/sessions/stream")
 async def stream_authorization_preview(
     request: Request,
+    viewer: str | None = None,
     _operator: OperatorPrincipal = _authorization_manage,
 ) -> StreamingResponse:
-    """Stream live server camera frames with authorization HUD as multipart/x-mixed-replace (15-30 FPS)."""
+    """Stream the newest server camera frames with the authorization HUD as MJPEG."""
     service = getattr(request.app.state, "service", None)
     if service is None:
         raise HTTPException(
@@ -212,52 +221,63 @@ async def stream_authorization_preview(
     import cv2
 
     controller = getattr(request.app.state, "authorization_controller", None)
+    registration = register_viewer(request.app, f"authorization:{viewer or ''}")
 
-    async def frame_generator():
+    async def frame_generator() -> AsyncIterator[bytes]:
         last_frame_id = -1
+        next_send = 0.0
         try:
-            while True:
+            while not registration.replaced:
                 if await request.is_disconnected():
                     break
+                now = time.monotonic()
                 frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(
                     service, "get_latest_enrollment_frame", None
                 )
-                frame = frame_getter() if callable(frame_getter) else None
+                frame = frame_getter() if callable(frame_getter) and now >= next_send else None
                 if (
-                    frame is not None
-                    and getattr(frame, "image", None) is not None
-                    and frame.frame_id != last_frame_id
+                    frame is None
+                    or getattr(frame, "image", None) is None
+                    or frame.frame_id == last_frame_id
                 ):
-                    last_frame_id = frame.frame_id
-                    img = frame.image.copy()
-                    h, w = img.shape[:2]
-                    target_w = 480
-                    if w != target_w:
-                        target_h = int(h * (target_w / w))
-                        img = cv2.resize(img, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
-                    current_session = controller.get_current() if controller else None
-                    _render_auth_hud(img, current_session)
-                    success, encoded = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 60])
-                    if success:
-                        frame_ts = getattr(frame, "timestamp", time.time())
-                        now = time.time()
-                        frame_age_ms = max(0.0, (now - frame_ts) * 1000)
-                        header = (
-                            f"--frame\r\n"
-                            f"Content-Type: image/jpeg\r\n"
-                            f"X-Frame-ID: {frame.frame_id}\r\n"
-                            f"X-Capture-Timestamp: {frame_ts:.3f}\r\n"
-                            f"X-Frame-Age-Ms: {frame_age_ms:.1f}\r\n\r\n"
-                        ).encode("ascii")
-                        chunk = header + encoded.tobytes() + b"\r\n"
-                        yield chunk
-                await asyncio.sleep(
-                    0.005
-                )  # Responsive check for next captured frame (low-latency 5ms tick)
+                    await asyncio.sleep(0.01)
+                    continue
+                last_frame_id = frame.frame_id
+                next_send = now + 1.0 / PREVIEW_STREAM_MAX_FPS
+                img = frame.image.copy()
+                h, w = img.shape[:2]
+                # The HUD is laid out for 480 px, so it is drawn before the final downscale.
+                hud_w = 480
+                if w != hud_w:
+                    img = cv2.resize(
+                        img, (hud_w, int(h * (hud_w / w))), interpolation=cv2.INTER_LINEAR
+                    )
+                current_session = controller.get_current() if controller else None
+                _render_auth_hud(img, current_session)
+                img = cv2.resize(
+                    img,
+                    (PREVIEW_STREAM_WIDTH, int(img.shape[0] * PREVIEW_STREAM_WIDTH / hud_w)),
+                    interpolation=cv2.INTER_AREA,
+                )
+                success, encoded = cv2.imencode(
+                    ".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_STREAM_QUALITY]
+                )
+                if not success:
+                    continue
+                frame_ts = getattr(frame, "timestamp", time.time())
+                frame_age_ms = max(0.0, (time.time() - frame_ts) * 1000)
+                header = (
+                    f"--frame\r\n"
+                    f"Content-Type: image/jpeg\r\n"
+                    f"X-Frame-ID: {frame.frame_id}\r\n"
+                    f"X-Capture-Timestamp: {frame_ts:.3f}\r\n"
+                    f"X-Frame-Age-Ms: {frame_age_ms:.1f}\r\n\r\n"
+                ).encode("ascii")
+                yield header + encoded.tobytes() + b"\r\n"
         except asyncio.CancelledError:
             pass
 
-    return StreamingResponse(
+    return PreviewStreamingResponse(
         frame_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={

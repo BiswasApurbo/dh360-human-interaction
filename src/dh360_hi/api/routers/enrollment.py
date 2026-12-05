@@ -21,8 +21,14 @@ import cv2
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
-from starlette.types import Message, Send
 
+from dh360_hi.api.preview_stream import (
+    PREVIEW_STREAM_MAX_FPS,
+    PREVIEW_STREAM_QUALITY,
+    PREVIEW_STREAM_WIDTH,
+    PreviewStreamingResponse,
+    register_viewer,
+)
 from dh360_hi.api.security import (
     OperatorPrincipal,
     OperatorScope,
@@ -283,50 +289,10 @@ def get_enrollment_preview_frame(
     )
 
 
-# The preview leaves the robot over a slow uplink, so it is kept small: capture and
-# recognition still use the full camera frame.
-PREVIEW_STREAM_WIDTH = 400
-PREVIEW_STREAM_QUALITY = 50
-PREVIEW_STREAM_MAX_FPS = 12.0
-PREVIEW_STREAM_MAX_VIEWERS = 2
-# A stream ends this long after its enrollment session is gone, and is dropped when
-# the other side stops accepting data, so abandoned viewers do not pile up.
+# The preview leaves the robot over a slow uplink, so it is kept small (see
+# preview_stream). Capture and recognition still use the full camera frame.
+# A stream ends this long after its enrollment session is gone.
 PREVIEW_STREAM_IDLE_SECONDS = 10.0
-PREVIEW_STREAM_SEND_TIMEOUT_SECONDS = 5.0
-
-
-class _PreviewViewer:
-    def __init__(self, viewer_id: str) -> None:
-        self.viewer_id = viewer_id
-        self.replaced = False
-
-
-def _register_viewer(app: Any, viewer_id: str) -> _PreviewViewer:
-    """Admit a preview viewer, replacing its own older stream and any beyond the cap."""
-    viewers: list[_PreviewViewer] = getattr(app.state, "preview_viewers", [])
-    active = [v for v in viewers if not v.replaced]
-    for old in active:
-        if old.viewer_id == viewer_id:
-            old.replaced = True
-    active = [v for v in active if not v.replaced]
-    for old in active[: max(0, len(active) - PREVIEW_STREAM_MAX_VIEWERS + 1)]:
-        old.replaced = True
-    viewer = _PreviewViewer(viewer_id)
-    app.state.preview_viewers = [v for v in active if not v.replaced] + [viewer]
-    return viewer
-
-
-class _PreviewStreamingResponse(StreamingResponse):
-    """Close a stream whose receiver has stopped reading instead of waiting forever."""
-
-    async def stream_response(self, send: Send) -> None:
-        async def bounded_send(message: Message) -> None:
-            await asyncio.wait_for(send(message), PREVIEW_STREAM_SEND_TIMEOUT_SECONDS)
-
-        try:
-            await super().stream_response(bounded_send)
-        except TimeoutError:
-            logger.warning("Closed a camera preview stream that stopped accepting frames")
 
 
 def _preview_jpeg(frame: Any, progress: Any) -> bytes | None:
@@ -374,7 +340,7 @@ async def stream_enrollment_preview(
     service = _get_service(request)
     tenant_id = request.headers.get("X-Tenant-ID")
     _require_person(service, person_id, tenant_id=tenant_id)
-    registration = _register_viewer(request.app, f"{person_id}:{viewer or ''}")
+    registration = register_viewer(request.app, f"{person_id}:{viewer or ''}")
 
     async def frame_generator() -> AsyncIterator[bytes]:
         last_frame_id = -1
@@ -428,7 +394,7 @@ async def stream_enrollment_preview(
                 registration.replaced,
             )
 
-    return _PreviewStreamingResponse(
+    return PreviewStreamingResponse(
         frame_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={

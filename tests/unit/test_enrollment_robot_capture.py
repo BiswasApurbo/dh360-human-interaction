@@ -25,6 +25,7 @@ from test_enrollment_duplicate_protection import (
     MockQualityGate,
 )
 
+from dh360_hi.api import preview_stream
 from dh360_hi.api.app import create_app
 from dh360_hi.api.routers import enrollment as enrollment_router
 from dh360_hi.application.config import HumanInteractionConfig
@@ -382,18 +383,18 @@ def test_preview_is_small_rate_limited_and_ends_with_its_session(
 
 def test_a_newer_preview_replaces_older_ones() -> None:
     app = SimpleNamespace(state=SimpleNamespace())
-    first = enrollment_router._register_viewer(app, "a")
-    again = enrollment_router._register_viewer(app, "a")
+    first = preview_stream.register_viewer(app, "a")
+    again = preview_stream.register_viewer(app, "a")
     assert first.replaced and not again.replaced
 
-    other = enrollment_router._register_viewer(app, "b")
-    third = enrollment_router._register_viewer(app, "c")
+    other = preview_stream.register_viewer(app, "b")
+    third = preview_stream.register_viewer(app, "c")
     assert again.replaced and not other.replaced and not third.replaced
-    assert len(app.state.preview_viewers) == enrollment_router.PREVIEW_STREAM_MAX_VIEWERS
+    assert len(app.state.preview_viewers) == preview_stream.PREVIEW_STREAM_MAX_VIEWERS
 
 
 def test_preview_that_stops_being_read_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(enrollment_router, "PREVIEW_STREAM_SEND_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(preview_stream, "PREVIEW_STREAM_SEND_TIMEOUT_SECONDS", 0.1)
 
     async def frames() -> Any:
         while True:
@@ -403,5 +404,28 @@ def test_preview_that_stops_being_read_is_closed(monkeypatch: pytest.MonkeyPatch
         if message["type"] == "http.response.body":
             await asyncio.sleep(60)
 
-    response = enrollment_router._PreviewStreamingResponse(frames())
+    response = preview_stream.PreviewStreamingResponse(frames())
     asyncio.run(asyncio.wait_for(response.stream_response(stalled_send), 3))
+
+
+def test_authorization_preview_is_small_rate_limited_and_replaceable(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, headers = _preview_client(rig, monkeypatch)
+    monkeypatch.setenv("DH360_HI_API__OPERATOR_SCOPES", "authorization:manage")
+    client = TestClient(create_app(service=rig.service))
+    camera = SyntheticFrameSource(width=640, height=480)
+    camera.open()
+    monkeypatch.setattr(rig.service, "get_latest_camera_frame", camera.read)
+    # The same viewer opening again is what ends the stream.
+    threading.Timer(1.0, preview_stream.register_viewer, (client.app, "authorization:tab")).start()
+
+    started = time.monotonic()
+    body = client.get("/authorization/sessions/stream?viewer=tab", headers=headers).content
+    elapsed = time.monotonic() - started
+
+    assert 3 <= body.count(b"--frame") <= elapsed * preview_stream.PREVIEW_STREAM_MAX_FPS + 1
+    assert elapsed < 5.0
+    jpeg = body.split(b"\r\n\r\n", 1)[1].split(b"\r\n--frame")[0]
+    image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    assert image.shape[:2] == (300, preview_stream.PREVIEW_STREAM_WIDTH)

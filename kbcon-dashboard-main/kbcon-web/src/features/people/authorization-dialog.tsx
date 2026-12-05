@@ -62,6 +62,9 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
   const activeRef = useRef(true);
   const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
   const userStoppedRef = useRef(false);
+  const previewRef = useRef<HTMLImageElement | null>(null);
+  // Lets the robot end this dialog's earlier stream when it reconnects.
+  const viewerRef = useRef<string | null>(null);
 
   const getHeaders = useCallback(async (): Promise<HeadersInit> => {
     const headers: Record<string, string> = {
@@ -85,7 +88,8 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
     try {
       const token = await user.getIdToken();
       if (!activeRef.current) return;
-      const url = `/api/dh360/authorization/sessions/stream?token=${encodeURIComponent(token)}&_t=${Date.now()}`;
+      viewerRef.current ??= Math.random().toString(36).slice(2);
+      const url = `/api/dh360/authorization/sessions/stream?viewer=${viewerRef.current}&token=${encodeURIComponent(token)}&_t=${Date.now()}`;
       setPreviewUrl(url);
     } catch (err) {
       console.warn("[AuthorizationDialog] Failed to obtain token for stream:", err);
@@ -121,6 +125,14 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
       }
     };
   }, [user, authLoading, connectStream]);
+
+  // Removing the image alone can leave its stream open, so clear the source on close.
+  useEffect(() => {
+    const image = previewRef.current;
+    return () => {
+      image?.removeAttribute("src");
+    };
+  }, [previewUrl]);
 
   // Start authorization session
   const startAuthorization = useCallback(async () => {
@@ -388,6 +400,7 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
             {previewUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
+                ref={previewRef}
                 src={previewUrl}
                 alt="Live authorization camera stream"
                 className="h-full w-full object-cover"
