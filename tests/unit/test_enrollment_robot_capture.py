@@ -26,7 +26,6 @@ from test_enrollment_duplicate_protection import (
 )
 
 from dh360_hi.api.app import create_app
-from dh360_hi.api.preview_flow import START_TIER, STARTING_FRAMES_IN_FLIGHT, TIERS
 from dh360_hi.api.routers import enrollment as enrollment_router
 from dh360_hi.application.config import HumanInteractionConfig
 from dh360_hi.application.factory import create_interaction_service
@@ -373,17 +372,12 @@ def test_preview_is_small_rate_limited_and_ends_with_its_session(
     elapsed = time.monotonic() - started
 
     frames = body.count(b"--frame")
-    # Nothing confirms in this test, so only the starting allowance is ever sent.
-    assert 3 <= frames <= STARTING_FRAMES_IN_FLIGHT
+    assert 3 <= frames <= elapsed * enrollment_router.PREVIEW_STREAM_MAX_FPS + 1
     assert 1.2 <= elapsed < 5.0
     start = body.index(b"\r\n\r\n") + 4
     length = int(body.split(b"Content-Length: ")[1].split(b"\r\n")[0])
     image = cv2.imdecode(np.frombuffer(body[start : start + length], np.uint8), cv2.IMREAD_COLOR)
-    assert image.shape[1] == TIERS[START_TIER].width
-    ack = f"/persons/{person_id}/enrollment/sessions/preview-ack"
-    confirmed = client.post(f"{ack}?viewer=&seq=1&pv_fps=9.5", headers=headers)
-    assert confirmed.status_code == 200, confirmed.text
-    assert client.post(f"{ack}?viewer=nobody&seq=1", headers=headers).status_code == 404
+    assert image.shape[1] == enrollment_router.PREVIEW_STREAM_WIDTH
 
 
 def test_a_newer_preview_replaces_older_ones() -> None:
