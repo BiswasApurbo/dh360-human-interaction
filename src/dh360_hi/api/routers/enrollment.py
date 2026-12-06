@@ -22,11 +22,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
+from dh360_hi.api.preview_flow import PreviewTier
 from dh360_hi.api.preview_stream import (
-    PREVIEW_STREAM_MAX_FPS,
-    PREVIEW_STREAM_QUALITY,
-    PREVIEW_STREAM_WIDTH,
     PreviewStreamingResponse,
+    find_viewer,
+    log_browser_report,
     register_viewer,
 )
 from dh360_hi.api.security import (
@@ -289,19 +289,20 @@ def get_enrollment_preview_frame(
     )
 
 
-# The preview leaves the robot over a slow uplink, so it is kept small (see
-# preview_stream). Capture and recognition still use the full camera frame.
+# The preview leaves the robot over a slow uplink, so it is kept small and paced by
+# what the browser confirms (see preview_flow). Capture and recognition still use the
+# full camera frame.
 # A stream ends this long after its enrollment session is gone.
 PREVIEW_STREAM_IDLE_SECONDS = 10.0
 
 
-def _preview_jpeg(frame: Any, progress: Any) -> bytes | None:
+def _preview_jpeg(frame: Any, progress: Any, tier: PreviewTier) -> bytes | None:
     """Downscaled JPEG of a camera frame with the face guide drawn on it."""
     height, width = frame.image.shape[:2]
-    scale = PREVIEW_STREAM_WIDTH / width
+    scale = tier.width / width
     img = cv2.resize(
         frame.image,
-        (PREVIEW_STREAM_WIDTH, int(height * scale)),
+        (tier.width, int(height * scale)),
         interpolation=cv2.INTER_LINEAR,
     )
     if progress is not None and progress.face_detected and progress.face_bbox:
@@ -320,12 +321,12 @@ def _preview_jpeg(frame: Any, progress: Any) -> bytes | None:
             f"FACE DETECTED [{stage}]",
             (x + 4, max(18, y - 6)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.45,
+            0.45 * tier.width / 400,
             color,
             1,
             cv2.LINE_AA,
         )
-    success, encoded = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_STREAM_QUALITY])
+    success, encoded = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, tier.quality])
     return encoded.tobytes() if success else None
 
 
@@ -340,15 +341,15 @@ async def stream_enrollment_preview(
     service = _get_service(request)
     tenant_id = request.headers.get("X-Tenant-ID")
     _require_person(service, person_id, tenant_id=tenant_id)
-    registration = register_viewer(request.app, f"{person_id}:{viewer or ''}")
+    flow = register_viewer(request.app, f"{person_id}:{viewer or ''}")
 
     async def frame_generator() -> AsyncIterator[bytes]:
         last_frame_id = -1
         next_send = 0.0
         last_session = time.monotonic()
-        opened, frames = last_session, 0
+        opened, frames, sent_bytes = last_session, 0, 0
         try:
-            while not registration.replaced:
+            while not flow.replaced and not flow.is_silent():
                 if await request.is_disconnected():
                     break
                 now = time.monotonic()
@@ -357,7 +358,9 @@ async def stream_enrollment_preview(
                     last_session = now
                 elif now - last_session > PREVIEW_STREAM_IDLE_SECONDS:
                     break
-                frame = service.get_latest_camera_frame() if now >= next_send else None
+                # The frame is picked only once it can leave, so it is never stale.
+                due = now >= next_send and flow.can_send()
+                frame = service.get_latest_camera_frame() if due else None
                 if (
                     frame is None
                     or getattr(frame, "image", None) is None
@@ -366,8 +369,9 @@ async def stream_enrollment_preview(
                     await asyncio.sleep(0.01)
                     continue
                 last_frame_id = frame.frame_id
-                next_send = now + 1.0 / PREVIEW_STREAM_MAX_FPS
-                jpeg = _preview_jpeg(frame, progress)
+                tier = flow.tier
+                next_send = now + 1.0 / tier.fps
+                jpeg = _preview_jpeg(frame, progress, tier)
                 if jpeg is None:
                     continue
                 captured = getattr(frame, "timestamp", time.time())
@@ -375,23 +379,30 @@ async def stream_enrollment_preview(
                     f"--frame\r\n"
                     f"Content-Type: image/jpeg\r\n"
                     f"Content-Length: {len(jpeg)}\r\n"
+                    f"X-Seq: {flow.sent()}\r\n"
                     f"X-Frame-ID: {frame.frame_id}\r\n"
                     f"X-Capture-Timestamp: {captured:.3f}\r\n"
                     f"X-Frame-Age-Ms: {max(0.0, (time.time() - captured) * 1000):.1f}\r\n\r\n"
                 ).encode("ascii")
                 yield header + jpeg + b"\r\n"
                 frames += 1
+                sent_bytes += len(jpeg)
         except asyncio.CancelledError:
             pass
         finally:
             # Warning level so the delivered frame rate reaches the robot journal.
-            seconds = time.monotonic() - opened
+            seconds = max(0.001, time.monotonic() - opened)
             logger.warning(
-                "Camera preview ended: frames=%d duration=%.1fs fps=%.1f replaced=%s",
+                "Camera preview ended: frames=%d duration=%.1fs fps=%.1f kB/s=%.0f "
+                "tier=%d max_in_flight=%d replaced=%s silent=%s",
                 frames,
                 seconds,
-                frames / seconds if seconds > 0 else 0.0,
-                registration.replaced,
+                frames / seconds,
+                sent_bytes / seconds / 1000,
+                flow.tier_index,
+                flow.max_in_flight,
+                flow.replaced,
+                flow.is_silent(),
             )
 
     return PreviewStreamingResponse(
@@ -403,6 +414,41 @@ async def stream_enrollment_preview(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/{person_id}/enrollment/sessions/preview-ack")
+def confirm_preview_frame(
+    person_id: str,
+    request: Request,
+    viewer: str,
+    seq: int,
+    pv_fps: float | None = None,
+    pv_shown_fps: float | None = None,
+    pv_kbps: float | None = None,
+    pv_age_ms: float | None = None,
+    pv_gap_ms: float | None = None,
+    pv_conns: int | None = None,
+    _operator: OperatorPrincipal = _enrollment_manage,
+) -> dict[str, bool]:
+    """The browser received preview frame `seq`; allow newer frames to follow."""
+    service = _get_service(request)
+    tenant_id = request.headers.get("X-Tenant-ID")
+    _require_person(service, person_id, tenant_id=tenant_id)
+    flow = find_viewer(request.app, f"{person_id}:{viewer}")
+    flow.confirm(seq)
+    log_browser_report(
+        flow,
+        "registration",
+        {
+            "fps": pv_fps,
+            "shown_fps": pv_shown_fps,
+            "kbps": pv_kbps,
+            "age_ms": pv_age_ms,
+            "gap_ms": pv_gap_ms,
+            "conns": pv_conns,
+        },
+    )
+    return {"ok": True}
 
 
 @router.post("/{person_id}/enrollment/sessions/step")

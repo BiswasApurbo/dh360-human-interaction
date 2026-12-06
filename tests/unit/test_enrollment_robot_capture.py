@@ -25,8 +25,9 @@ from test_enrollment_duplicate_protection import (
     MockQualityGate,
 )
 
-from dh360_hi.api import preview_stream
+from dh360_hi.api import preview_flow, preview_stream
 from dh360_hi.api.app import create_app
+from dh360_hi.api.preview_flow import START_TIER, STARTING_FRAMES_IN_FLIGHT, TIERS
 from dh360_hi.api.routers import enrollment as enrollment_router
 from dh360_hi.application.config import HumanInteractionConfig
 from dh360_hi.application.factory import create_interaction_service
@@ -373,12 +374,17 @@ def test_preview_is_small_rate_limited_and_ends_with_its_session(
     elapsed = time.monotonic() - started
 
     frames = body.count(b"--frame")
-    assert 3 <= frames <= elapsed * enrollment_router.PREVIEW_STREAM_MAX_FPS + 1
+    # Nothing confirms in this test, so only the starting allowance is ever sent.
+    assert 3 <= frames <= STARTING_FRAMES_IN_FLIGHT
     assert 1.2 <= elapsed < 5.0
     start = body.index(b"\r\n\r\n") + 4
     length = int(body.split(b"Content-Length: ")[1].split(b"\r\n")[0])
     image = cv2.imdecode(np.frombuffer(body[start : start + length], np.uint8), cv2.IMREAD_COLOR)
-    assert image.shape[1] == enrollment_router.PREVIEW_STREAM_WIDTH
+    assert image.shape[1] == TIERS[START_TIER].width
+    ack = f"/persons/{person_id}/enrollment/sessions/preview-ack"
+    confirmed = client.post(f"{ack}?viewer=&seq=1&pv_fps=9.5", headers=headers)
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.post(f"{ack}?viewer=nobody&seq=1", headers=headers).status_code == 404
 
 
 def test_a_newer_preview_replaces_older_ones() -> None:
@@ -424,8 +430,28 @@ def test_authorization_preview_is_small_rate_limited_and_replaceable(
     body = client.get("/authorization/sessions/stream?viewer=tab", headers=headers).content
     elapsed = time.monotonic() - started
 
-    assert 3 <= body.count(b"--frame") <= elapsed * preview_stream.PREVIEW_STREAM_MAX_FPS + 1
+    assert (
+        3 <= body.count(b"--frame") <= elapsed * preview_flow.TIERS[preview_flow.START_TIER].fps + 1
+    )
     assert elapsed < 5.0
     jpeg = body.split(b"\r\n\r\n", 1)[1].split(b"\r\n--frame")[0]
     image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
-    assert image.shape[:2] == (300, preview_stream.PREVIEW_STREAM_WIDTH)
+    assert image.shape[:2] == (240, preview_flow.TIERS[preview_flow.START_TIER].width)
+
+
+def test_authorization_preview_waits_for_the_browser_and_accepts_confirmations(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, headers = _preview_client(rig, monkeypatch)
+    monkeypatch.setenv("DH360_HI_API__OPERATOR_SCOPES", "authorization:manage")
+    client = TestClient(create_app(service=rig.service))
+    camera = SyntheticFrameSource(width=640, height=480)
+    camera.open()
+    monkeypatch.setattr(rig.service, "get_latest_camera_frame", camera.read)
+    ack = "/authorization/sessions/preview-ack"
+
+    assert client.post(f"{ack}?viewer=nobody&seq=1", headers=headers).status_code == 404
+    flow = preview_stream.register_viewer(client.app, "authorization:tab")
+    sequence = flow.sent()
+    assert client.post(f"{ack}?viewer=tab&seq={sequence}", headers=headers).json() == {"ok": True}
+    assert not flow.is_silent()

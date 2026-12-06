@@ -1,10 +1,12 @@
 /**
  * Reading the robot's multipart JPEG preview by hand, so the dashboard can show only
- * the newest frame and drop a connection that has queued up old ones.
+ * the newest frame and confirm what it received.
  */
 
 export interface MjpegFrame {
   jpeg: Uint8Array<ArrayBuffer>;
+  /** Number to confirm back to the robot. */
+  sequence: number;
   /** Robot clock, seconds. */
   capturedAt: number;
 }
@@ -39,6 +41,7 @@ export function createMjpegParser(): (chunk: Uint8Array) => MjpegFrame[] {
       if (pending.length < start + length) break;
       frames.push({
         jpeg: pending.slice(start, start + length),
+        sequence: Number(/X-Seq: (\d+)/i.exec(header)?.[1] ?? 0),
         capturedAt: Number(/X-Capture-Timestamp: ([\d.]+)/i.exec(header)?.[1] ?? 0),
       });
       pending = pending.slice(start + length);
@@ -47,15 +50,49 @@ export function createMjpegParser(): (chunk: Uint8Array) => MjpegFrame[] {
   };
 }
 
-/**
- * Reports when frames arrive much later than the quickest one seen. Only differences
- * are compared, so the robot and browser clocks do not need to agree.
- */
-export function createLagGuard(maxLagSeconds: number): (capturedAt: number, nowMs: number) => boolean {
-  let quickest = Number.POSITIVE_INFINITY;
-  return (capturedAt, nowMs) => {
-    const delay = nowMs / 1000 - capturedAt;
-    quickest = Math.min(quickest, delay);
-    return delay - quickest > maxLagSeconds;
+/** What the browser actually received and drew since the last report. */
+export function createPreviewStats(now: () => number = Date.now) {
+  let since = now();
+  let received = 0;
+  let shown = 0;
+  let bytes = 0;
+  let ageMs = 0;
+  let maxGapMs = 0;
+  let connections = 0;
+  let lastFrameAt = since;
+
+  return {
+    connected() {
+      connections += 1;
+    },
+    frame(size: number, capturedAt: number) {
+      const at = now();
+      received += 1;
+      bytes += size;
+      // Needs both clocks to be network-synchronised, which they normally are.
+      ageMs += at - capturedAt * 1000;
+      maxGapMs = Math.max(maxGapMs, at - lastFrameAt);
+      lastFrameAt = at;
+    },
+    drawn() {
+      shown += 1;
+    },
+    /** Query parameters for the next report, or null if the window is still short. */
+    take(minSeconds = 3): Record<string, string> | null {
+      const at = now();
+      const seconds = (at - since) / 1000;
+      if (seconds < minSeconds) return null;
+      const report = {
+        pv_fps: (received / seconds).toFixed(1),
+        pv_shown_fps: (shown / seconds).toFixed(1),
+        pv_kbps: (bytes / seconds / 1000).toFixed(0),
+        pv_age_ms: (received ? ageMs / received : 0).toFixed(0),
+        pv_gap_ms: Math.max(maxGapMs, at - lastFrameAt).toFixed(0),
+        pv_conns: String(connections),
+      };
+      since = at;
+      received = shown = bytes = ageMs = maxGapMs = connections = 0;
+      return report;
+    },
   };
 }

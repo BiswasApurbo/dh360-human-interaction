@@ -18,6 +18,8 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/features/auth/use-auth";
+import { createPreviewStats } from "./mjpeg";
+import { runPreview } from "./preview-client";
 
 interface AuthorizationSession {
   authorization_id: string;
@@ -58,13 +60,10 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
   const [session, setSession] = useState<AuthorizationSession | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const activeRef = useRef(true);
-  const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const [hasFrame, setHasFrame] = useState(false);
   const userStoppedRef = useRef(false);
   const previewRef = useRef<HTMLImageElement | null>(null);
-  // Lets the robot end this dialog's earlier stream when it reconnects.
-  const viewerRef = useRef<string | null>(null);
+  const statsRef = useRef<ReturnType<typeof createPreviewStats> | null>(null);
 
   const getHeaders = useCallback(async (): Promise<HeadersInit> => {
     const headers: Record<string, string> = {
@@ -81,58 +80,37 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
     return headers;
   }, [user]);
 
-  // Connect to the continuous hardware-accelerated MJPEG stream (17+ FPS)
-  const connectStream = useCallback(async (force = false) => {
-    if (!activeRef.current || !user || authLoading) return;
-    if (previewUrl && !force) return;
-    try {
-      const token = await user.getIdToken();
-      if (!activeRef.current) return;
-      viewerRef.current ??= Math.random().toString(36).slice(2);
-      const url = `/api/dh360/authorization/sessions/stream?viewer=${viewerRef.current}&token=${encodeURIComponent(token)}&_t=${Date.now()}`;
-      setPreviewUrl(url);
-    } catch (err) {
-      console.warn("[AuthorizationDialog] Failed to obtain token for stream:", err);
-      if (activeRef.current) {
-        reconnectTimerRef.current = setTimeout(() => {
-          void connectStream(true);
-        }, 1500);
-      }
-    }
-  }, [user, authLoading, previewUrl]);
-
-  // Reconnect stream if connection drops or network glitches
-  const handleStreamError = useCallback(() => {
-    if (!activeRef.current) return;
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-    }
-    reconnectTimerRef.current = setTimeout(() => {
-      void connectStream(true);
-    }, 500);
-  }, [connectStream]);
-
-  // Start continuous stream on mount
+  // Live preview: newest frame only, closed as soon as the dialog is.
   useEffect(() => {
-    activeRef.current = true;
-    if (user && !authLoading) {
-      void connectStream();
-    }
-    return () => {
-      activeRef.current = false;
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-      }
-    };
-  }, [user, authLoading, connectStream]);
+    if (!user || authLoading) return;
+    const dialog = new AbortController();
+    const stats = createPreviewStats();
+    statsRef.current = stats;
+    let shownUrl: string | null = null;
 
-  // Removing the image alone can leave its stream open, so clear the source on close.
-  useEffect(() => {
-    const image = previewRef.current;
+    void runPreview({
+      sessionsUrl: "/api/dh360/authorization/sessions",
+      getHeaders: async () => ({ Authorization: `Bearer ${await user.getIdToken()}` }),
+      stats,
+      signal: dialog.signal,
+      onFrame: (jpeg) => {
+        const image = previewRef.current;
+        if (!image) return;
+        const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+        image.src = url;
+        if (shownUrl) URL.revokeObjectURL(shownUrl);
+        shownUrl = url;
+        setHasFrame(true);
+      },
+    });
+
     return () => {
-      image?.removeAttribute("src");
+      dialog.abort();
+      statsRef.current = null;
+      if (shownUrl) URL.revokeObjectURL(shownUrl);
+      setHasFrame(false);
     };
-  }, [previewUrl]);
+  }, [user, authLoading]);
 
   // Start authorization session
   const startAuthorization = useCallback(async () => {
@@ -397,16 +375,14 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
 
           {/* Live Camera Viewport with Cybernetic Reticle */}
           <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-slate-950 border border-sky-300/60 shadow-inner flex items-center justify-center group">
-            {previewUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                ref={previewRef}
-                src={previewUrl}
-                alt="Live authorization camera stream"
-                className="h-full w-full object-cover"
-                onError={handleStreamError}
-              />
-            ) : (
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              ref={previewRef}
+              onLoad={() => statsRef.current?.drawn()}
+              alt="Live authorization camera stream"
+              className={`h-full w-full object-cover ${hasFrame ? "" : "hidden"}`}
+            />
+            {!hasFrame && (
               <div className="text-center p-4">
                 <Loader2 className="mx-auto size-8 animate-spin text-sky-400 mb-2" />
                 <p className="text-xs font-medium text-sky-200">
