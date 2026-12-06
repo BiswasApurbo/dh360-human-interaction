@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 logger = logging.getLogger(__name__)
 
 # Accepted acoustic variants of "Hey KB" in Vosk vocabulary
@@ -32,6 +34,21 @@ DEFAULT_WAKE_VARIANTS = (
     "hi k b",
     "hi kay bee",
 )
+
+
+# The robot's USB microphone is quiet: a clear "Hey KB" peaks near 5000 of 32767, and the
+# model then hears "hey" but never the whole phrase. The model gets a louder copy; the
+# audio that goes on to speech recognition is not touched.
+WAKE_INPUT_GAIN = 4.0
+
+
+def amplify_pcm(audio_data: bytes, gain: float) -> bytes:
+    """Return 16-bit mono PCM louder by `gain`, clipped to the 16-bit range."""
+    if gain == 1.0 or len(audio_data) < 2:
+        return audio_data
+    usable = len(audio_data) - len(audio_data) % 2
+    samples = np.frombuffer(audio_data[:usable], dtype=np.int16).astype(np.float32) * gain
+    return np.clip(samples, -32768, 32767).astype(np.int16).tobytes()
 
 
 @dataclass
@@ -54,7 +71,9 @@ class WakeWordDetector:
         model_path: str | Path | None = None,
         cooldown_seconds: float = 2.0,
         detect_fn: Callable[[bytes], WakeWordEvent | None] | None = None,
+        input_gain: float = WAKE_INPUT_GAIN,
     ) -> None:
+        self.input_gain = input_gain
         self.wake_phrase = wake_phrase.strip().lower()
         self.sample_rate = sample_rate
         self.cooldown_seconds = cooldown_seconds
@@ -195,7 +214,7 @@ class WakeWordDetector:
 
             try:
                 # AcceptWaveform returns True on full phrase boundary
-                if self._vosk_recognizer.AcceptWaveform(audio_data):
+                if self._vosk_recognizer.AcceptWaveform(amplify_pcm(audio_data, self.input_gain)):
                     res_json = self._vosk_recognizer.Result()
                     res_data = json.loads(res_json)
                     text = res_data.get("text", "")
