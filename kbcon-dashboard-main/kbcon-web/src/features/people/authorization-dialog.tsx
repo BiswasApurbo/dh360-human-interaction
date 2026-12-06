@@ -20,6 +20,8 @@ import {
 import { useAuth } from "@/features/auth/use-auth";
 import { createPreviewStats } from "./mjpeg";
 import { runPreview } from "./preview-client";
+import { GuideFace, type GuideMode, type GuideTone } from "./guide-face";
+import { LIVE_CAMERA_PREVIEW } from "./preview-mode";
 
 interface AuthorizationSession {
   authorization_id: string;
@@ -53,6 +55,34 @@ interface AuthorizationDialogContentProps {
   onClose: () => void;
 }
 
+function guideFor(status: AuthorizationSession["status"] | undefined): {
+  mode: GuideMode;
+  tone: GuideTone;
+} {
+  switch (status) {
+    case "processing_face":
+    case "uncertain":
+      return { mode: "analyze", tone: "sky" };
+    case "authorized":
+      return { mode: "happy", tone: "emerald" };
+    case "unknown":
+    case "not_authorized":
+      return { mode: "unknown", tone: "rose" };
+    case "no_face":
+      return { mode: "scan", tone: "amber" };
+    case "camera_error":
+    case "processing_error":
+      return { mode: "idle", tone: "rose" };
+    case "lost":
+    case "timeout":
+    case "cancelled":
+    case undefined:
+      return { mode: "idle", tone: "slate" };
+    default:
+      return { mode: "scan", tone: "sky" };
+  }
+}
+
 function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps) {
   const t = useTranslations("People");
   const { user, loading: authLoading } = useAuth();
@@ -82,7 +112,7 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
 
   // Live preview: newest frame only, closed as soon as the dialog is.
   useEffect(() => {
-    if (!user || authLoading) return;
+    if (!LIVE_CAMERA_PREVIEW || !user || authLoading) return;
     const dialog = new AbortController();
     const stats = createPreviewStats();
     statsRef.current = stats;
@@ -194,6 +224,9 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
       clearInterval(interval);
     };
   }, [user, authLoading, getHeaders, startAuthorization]);
+
+  // The guide mirrors what the robot is doing with the person in front of it.
+  const guide = guideFor(session?.status);
 
   const isSessionRunning = Boolean(
     session &&
@@ -375,19 +408,32 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
 
           {/* Live Camera Viewport with Cybernetic Reticle */}
           <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-slate-950 border border-sky-300/60 shadow-inner flex items-center justify-center group">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              ref={previewRef}
-              onLoad={() => statsRef.current?.drawn()}
-              alt="Live authorization camera stream"
-              className={`h-full w-full object-cover ${hasFrame ? "" : "hidden"}`}
-            />
-            {!hasFrame && (
-              <div className="text-center p-4">
-                <Loader2 className="mx-auto size-8 animate-spin text-sky-400 mb-2" />
-                <p className="text-xs font-medium text-sky-200">
-                  Connecting to live camera feed...
-                </p>
+            {LIVE_CAMERA_PREVIEW ? (
+              <>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  ref={previewRef}
+                  onLoad={() => statsRef.current?.drawn()}
+                  alt="Live authorization camera stream"
+                  className={`h-full w-full object-cover ${hasFrame ? "" : "hidden"}`}
+                />
+                {!hasFrame && (
+                  <div className="text-center p-4">
+                    <Loader2 className="mx-auto size-8 animate-spin text-sky-400 mb-2" />
+                    <p className="text-xs font-medium text-sky-200">
+                      Connecting to live camera feed...
+                    </p>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-sky-950 via-slate-900 to-slate-950">
+                <GuideFace
+                  mode={guide.mode}
+                  tone={guide.tone}
+                  label="Robot face scan"
+                  className="h-[92%] w-auto"
+                />
               </div>
             )}
 
@@ -395,7 +441,7 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
             <div className="absolute top-3 left-3 flex items-center gap-1.5 rounded-xl bg-black/65 px-2.5 py-1 backdrop-blur-md pointer-events-auto border border-white/10 shadow-sm">
               <span className="size-2 rounded-full bg-emerald-400 animate-pulse" />
               <span className="text-[11px] font-semibold text-white tracking-wide">
-                LIVE CAMERA
+                {LIVE_CAMERA_PREVIEW ? "LIVE CAMERA" : "ROBOT FACE SCAN"}
               </span>
             </div>
           </div>

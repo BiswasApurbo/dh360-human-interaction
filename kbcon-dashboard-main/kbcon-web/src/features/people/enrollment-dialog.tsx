@@ -21,6 +21,8 @@ import type { PersonProfile } from "./types";
 import { commitConflictWarning, duplicateFaceWarning } from "./duplicate-warning";
 import { createPreviewStats } from "./mjpeg";
 import { runPreview } from "./preview-client";
+import { GuideFace, type GuideMode } from "./guide-face";
+import { LIVE_CAMERA_PREVIEW } from "./preview-mode";
 
 interface EnrollmentProgress {
   session_id: string;
@@ -134,7 +136,7 @@ function EnrollmentDialogContent({
 
   // Live preview: newest frame only, closed as soon as it is not needed.
   useEffect(() => {
-    if (!streaming || !user) return;
+    if (!LIVE_CAMERA_PREVIEW || !streaming || !user) return;
     const dialog = new AbortController();
     const stats = createPreviewStats();
     statsRef.current = stats;
@@ -425,6 +427,14 @@ function EnrollmentDialogContent({
   };
 
   const stageInfo = getStageHeader();
+  // The guide shows the pose the robot is waiting for.
+  const guideMode: GuideMode = isReadyToSave
+    ? "done"
+    : !isFrontDone
+    ? "front"
+    : !isRightDone
+    ? "right"
+    : "left";
 
   if (person.consent_status !== "granted") {
     return (
@@ -563,34 +573,55 @@ function EnrollmentDialogContent({
                 </p>
               </div>
 
-              {/* Live Camera Preview with Head-Up Display (HUD) */}
+              {/* Head-pose guide (or the live camera preview) with Head-Up Display (HUD) */}
               <div className="relative aspect-[4/3] max-h-[360px] w-full mx-auto overflow-hidden rounded-2xl bg-slate-950 border border-sky-300/60 shadow-inner flex items-center justify-center group">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  ref={previewRef}
-                  onLoad={() => statsRef.current?.drawn()}
-                  alt="Robot camera live preview"
-                  className={`h-full w-full object-contain ${hasFrame ? "" : "hidden"}`}
-                />
-                {!hasFrame && (
-                  <div className="text-center p-4">
-                    <Loader2 className="mx-auto size-8 animate-spin text-sky-400 mb-2" />
-                    <p className="text-xs font-medium text-sky-200">
-                      {loading || streaming ? t("autoCapturing") : t("noCamera")}
-                    </p>
+                {LIVE_CAMERA_PREVIEW ? (
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      ref={previewRef}
+                      onLoad={() => statsRef.current?.drawn()}
+                      alt="Robot camera live preview"
+                      className={`h-full w-full object-contain ${hasFrame ? "" : "hidden"}`}
+                    />
+                    {!hasFrame && (
+                      <div className="text-center p-4">
+                        <Loader2 className="mx-auto size-8 animate-spin text-sky-400 mb-2" />
+                        <p className="text-xs font-medium text-sky-200">
+                          {loading || streaming ? t("autoCapturing") : t("noCamera")}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Face Targeting Oval Guide (HUD) */}
+                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                      <div
+                        className={`w-44 h-56 rounded-[50%] border-2 border-dashed transition-all duration-300 ${
+                          progress?.face_detected
+                            ? "border-emerald-400/60 shadow-[0_0_20px_rgba(52,211,153,0.2)]"
+                            : "border-sky-300/30"
+                        }`}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-sky-950 via-slate-900 to-slate-950">
+                    <GuideFace
+                      mode={guideMode}
+                      tone={
+                        isReadyToSave
+                          ? "emerald"
+                          : isPaused
+                          ? "amber"
+                          : progress?.face_detected
+                          ? "emerald"
+                          : "sky"
+                      }
+                      label={stageInfo.desc}
+                      className="h-[88%] w-auto"
+                    />
                   </div>
                 )}
-
-                {/* Face Targeting Oval Guide (HUD) */}
-                <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                  <div
-                    className={`w-44 h-56 rounded-[50%] border-2 border-dashed transition-all duration-300 ${
-                      progress?.face_detected
-                        ? "border-emerald-400/60 shadow-[0_0_20px_rgba(52,211,153,0.2)]"
-                        : "border-sky-300/30"
-                    }`}
-                  />
-                </div>
 
                 {/* Top Overlay: Pose badge & pause toggle */}
                 <div className="absolute top-3 inset-x-3 flex items-center justify-between pointer-events-none">
