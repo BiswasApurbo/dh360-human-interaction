@@ -6,15 +6,11 @@ Only the camera and the face models are synthetic.
 
 from __future__ import annotations
 
-import asyncio
 import secrets
-import threading
 import time
 from collections.abc import Callable, Iterator
-from types import SimpleNamespace
 from typing import Any
 
-import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -25,10 +21,7 @@ from test_enrollment_duplicate_protection import (
     MockQualityGate,
 )
 
-from dh360_hi.api import preview_flow, preview_stream
 from dh360_hi.api.app import create_app
-from dh360_hi.api.preview_flow import START_TIER, STARTING_FRAMES_IN_FLIGHT, TIERS
-from dh360_hi.api.routers import enrollment as enrollment_router
 from dh360_hi.application.config import HumanInteractionConfig
 from dh360_hi.application.factory import create_interaction_service
 from dh360_hi.application.service import HumanInteractionService
@@ -348,110 +341,3 @@ def test_dashboard_starts_once_then_only_reads_progress(
     assert body["capture"] == body["capture"] | {"phase": "completed", "samples_enrolled": 30}
     assert body["samples_collected"] == 30
     assert client.post(f"{url}/pause", headers=headers).status_code == 404
-
-
-def _preview_client(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, dict]:
-    token = secrets.token_urlsafe(32)
-    monkeypatch.setenv("DH360_HI_API__OPERATOR_TOKEN", token)
-    monkeypatch.setenv("DH360_HI_API__OPERATOR_SCOPES", "enrollment:manage")
-    monkeypatch.delenv("DH360_HI_CONFIG_FILE", raising=False)
-    monkeypatch.delenv("DH360_HI_CONFIG_PATH", raising=False)
-    return TestClient(create_app(service=rig.service)), {"Authorization": f"Bearer {token}"}
-
-
-def test_preview_is_small_rate_limited_and_ends_with_its_session(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(enrollment_router, "PREVIEW_STREAM_IDLE_SECONDS", 0.3)
-    client, headers = _preview_client(rig, monkeypatch)
-    person_id = rig.person("Previewed")
-    rig.detector.face_visible = False
-    rig.service.start_enrollment_capture(person_id, "replace")
-    threading.Timer(1.0, rig.service.cancel_enrollment).start()
-
-    started = time.monotonic()
-    body = client.get(f"/persons/{person_id}/enrollment/sessions/stream", headers=headers).content
-    elapsed = time.monotonic() - started
-
-    frames = body.count(b"--frame")
-    # Nothing confirms in this test, so only the starting allowance is ever sent.
-    assert 3 <= frames <= STARTING_FRAMES_IN_FLIGHT
-    assert 1.2 <= elapsed < 5.0
-    start = body.index(b"\r\n\r\n") + 4
-    length = int(body.split(b"Content-Length: ")[1].split(b"\r\n")[0])
-    image = cv2.imdecode(np.frombuffer(body[start : start + length], np.uint8), cv2.IMREAD_COLOR)
-    assert image.shape[1] == TIERS[START_TIER].width
-    ack = f"/persons/{person_id}/enrollment/sessions/preview-ack"
-    confirmed = client.post(f"{ack}?viewer=&seq=1&pv_fps=9.5", headers=headers)
-    assert confirmed.status_code == 200, confirmed.text
-    assert client.post(f"{ack}?viewer=nobody&seq=1", headers=headers).status_code == 404
-
-
-def test_a_newer_preview_replaces_older_ones() -> None:
-    app = SimpleNamespace(state=SimpleNamespace())
-    first = preview_stream.register_viewer(app, "a")
-    again = preview_stream.register_viewer(app, "a")
-    assert first.replaced and not again.replaced
-
-    other = preview_stream.register_viewer(app, "b")
-    third = preview_stream.register_viewer(app, "c")
-    assert again.replaced and not other.replaced and not third.replaced
-    assert len(app.state.preview_viewers) == preview_stream.PREVIEW_STREAM_MAX_VIEWERS
-
-
-def test_preview_that_stops_being_read_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(preview_stream, "PREVIEW_STREAM_SEND_TIMEOUT_SECONDS", 0.1)
-
-    async def frames() -> Any:
-        while True:
-            yield b"frame"
-
-    async def stalled_send(message: Any) -> None:
-        if message["type"] == "http.response.body":
-            await asyncio.sleep(60)
-
-    response = preview_stream.PreviewStreamingResponse(frames())
-    asyncio.run(asyncio.wait_for(response.stream_response(stalled_send), 3))
-
-
-def test_authorization_preview_is_small_rate_limited_and_replaceable(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client, headers = _preview_client(rig, monkeypatch)
-    monkeypatch.setenv("DH360_HI_API__OPERATOR_SCOPES", "authorization:manage")
-    client = TestClient(create_app(service=rig.service))
-    camera = SyntheticFrameSource(width=640, height=480)
-    camera.open()
-    monkeypatch.setattr(rig.service, "get_latest_camera_frame", camera.read)
-    # The same viewer opening again is what ends the stream.
-    threading.Timer(1.0, preview_stream.register_viewer, (client.app, "authorization:tab")).start()
-
-    started = time.monotonic()
-    body = client.get("/authorization/sessions/stream?viewer=tab", headers=headers).content
-    elapsed = time.monotonic() - started
-
-    assert (
-        3 <= body.count(b"--frame") <= elapsed * preview_flow.TIERS[preview_flow.START_TIER].fps + 1
-    )
-    assert elapsed < 5.0
-    jpeg = body.split(b"\r\n\r\n", 1)[1].split(b"\r\n--frame")[0]
-    image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
-    assert image.shape[:2] == (240, preview_flow.TIERS[preview_flow.START_TIER].width)
-
-
-def test_authorization_preview_waits_for_the_browser_and_accepts_confirmations(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _, headers = _preview_client(rig, monkeypatch)
-    monkeypatch.setenv("DH360_HI_API__OPERATOR_SCOPES", "authorization:manage")
-    client = TestClient(create_app(service=rig.service))
-    camera = SyntheticFrameSource(width=640, height=480)
-    camera.open()
-    monkeypatch.setattr(rig.service, "get_latest_camera_frame", camera.read)
-    ack = "/authorization/sessions/preview-ack"
-
-    assert client.post(f"{ack}?viewer=nobody&seq=1", headers=headers).status_code == 404
-    flow = preview_stream.register_viewer(client.app, "authorization:tab")
-    sequence = flow.sent()
-    assert client.post(f"{ack}?viewer=tab&seq={sequence}", headers=headers).json() == {"ok": True}
-    assert not flow.is_silent()

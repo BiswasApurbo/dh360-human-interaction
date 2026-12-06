@@ -84,11 +84,6 @@ jobs:
           NODE_OPTIONS: "--import tsx"
         run: node tests/test_enrollment_duplicate_warning.mjs
 
-      - name: Run Enrollment Preview Stream Tests
-        env:
-          NODE_OPTIONS: "--import tsx"
-        run: node tests/test_enrollment_preview_stream.mjs
-
       - name: Run Dashboard Production Build
         env:
           NEXT_PUBLIC_FIREBASE_API_KEY: "AIzaSyDummyKeyForBuildValidationOnly12345"

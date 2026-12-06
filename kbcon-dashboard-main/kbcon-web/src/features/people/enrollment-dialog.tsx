@@ -19,10 +19,7 @@ import { Button } from "@/components/ui/button";
 import { useAuth } from "@/features/auth/use-auth";
 import type { PersonProfile } from "./types";
 import { commitConflictWarning, duplicateFaceWarning } from "./duplicate-warning";
-import { createPreviewStats } from "./mjpeg";
-import { runPreview } from "./preview-client";
 import { GuideFace, type GuideMode } from "./guide-face";
-import { LIVE_CAMERA_PREVIEW } from "./preview-mode";
 
 interface EnrollmentProgress {
   session_id: string;
@@ -86,10 +83,6 @@ function EnrollmentDialogContent({
   const { user, loading: authLoading } = useAuth();
 
   const [progress, setProgress] = useState<EnrollmentProgress | null>(null);
-  const [streaming, setStreaming] = useState(false);
-  const [hasFrame, setHasFrame] = useState(false);
-  const previewRef = useRef<HTMLImageElement | null>(null);
-  const statsRef = useRef<ReturnType<typeof createPreviewStats> | null>(null);
   const [loading, setLoading] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -134,38 +127,6 @@ function EnrollmentDialogContent({
     };
   }, []);
 
-  // Live preview: newest frame only, closed as soon as it is not needed.
-  useEffect(() => {
-    if (!LIVE_CAMERA_PREVIEW || !streaming || !user) return;
-    const dialog = new AbortController();
-    const stats = createPreviewStats();
-    statsRef.current = stats;
-    let shownUrl: string | null = null;
-
-    void runPreview({
-      sessionsUrl: `/api/dh360/persons/${person.person_id}/enrollment/sessions`,
-      getHeaders: async () => ({ Authorization: `Bearer ${await user.getIdToken()}` }),
-      stats,
-      signal: dialog.signal,
-      onFrame: (jpeg) => {
-        const image = previewRef.current;
-        if (!image) return;
-        const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
-        image.src = url;
-        if (shownUrl) URL.revokeObjectURL(shownUrl);
-        shownUrl = url;
-        setHasFrame(true);
-      },
-    });
-
-    return () => {
-      dialog.abort();
-      statsRef.current = null;
-      if (shownUrl) URL.revokeObjectURL(shownUrl);
-      setHasFrame(false);
-    };
-  }, [streaming, user, person.person_id]);
-
   // Polling stops with the dialog; the robot then cancels an unwatched capture.
   useEffect(() => stopPolling, [stopPolling]);
 
@@ -192,7 +153,6 @@ function EnrollmentDialogContent({
       setSaving(phase === "saving");
 
       if (phase === "completed" || phase === "failed" || phase === "cancelled") {
-        setStreaming(false);
       }
       if (phase === "completed") {
         setError(null);
@@ -315,7 +275,6 @@ function EnrollmentDialogContent({
           return;
         }
         setProgress(data);
-        setStreaming(true);
         startPolling();
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : t("enrollFailed"));
@@ -358,7 +317,6 @@ function EnrollmentDialogContent({
   // Restart session from 0
   const restartSession = useCallback(async () => {
     stopPolling();
-    setStreaming(false);
     setError(null);
     setProgress(null);
     setIsPaused(false);
@@ -371,7 +329,6 @@ function EnrollmentDialogContent({
   const cancelSession = useCallback(() => {
     activeRef.current = false;
     stopPolling();
-    setStreaming(false);
     onClose();
     // Notify the robot in the background (fire-and-forget)
     void sendCancel();
@@ -573,55 +530,24 @@ function EnrollmentDialogContent({
                 </p>
               </div>
 
-              {/* Head-pose guide (or the live camera preview) with Head-Up Display (HUD) */}
+              {/* Head-pose guide with Head-Up Display (HUD) */}
               <div className="relative aspect-[4/3] max-h-[360px] w-full mx-auto overflow-hidden rounded-2xl bg-slate-950 border border-sky-300/60 shadow-inner flex items-center justify-center group">
-                {LIVE_CAMERA_PREVIEW ? (
-                  <>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      ref={previewRef}
-                      onLoad={() => statsRef.current?.drawn()}
-                      alt="Robot camera live preview"
-                      className={`h-full w-full object-contain ${hasFrame ? "" : "hidden"}`}
-                    />
-                    {!hasFrame && (
-                      <div className="text-center p-4">
-                        <Loader2 className="mx-auto size-8 animate-spin text-sky-400 mb-2" />
-                        <p className="text-xs font-medium text-sky-200">
-                          {loading || streaming ? t("autoCapturing") : t("noCamera")}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* Face Targeting Oval Guide (HUD) */}
-                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                      <div
-                        className={`w-44 h-56 rounded-[50%] border-2 border-dashed transition-all duration-300 ${
-                          progress?.face_detected
-                            ? "border-emerald-400/60 shadow-[0_0_20px_rgba(52,211,153,0.2)]"
-                            : "border-sky-300/30"
-                        }`}
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-sky-950 via-slate-900 to-slate-950">
-                    <GuideFace
-                      mode={guideMode}
-                      tone={
-                        isReadyToSave
-                          ? "emerald"
-                          : isPaused
-                          ? "amber"
-                          : progress?.face_detected
-                          ? "emerald"
-                          : "sky"
-                      }
-                      label={stageInfo.desc}
-                      className="h-[88%] w-auto"
-                    />
-                  </div>
-                )}
+                <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-sky-950 via-slate-900 to-slate-950">
+                  <GuideFace
+                    mode={guideMode}
+                    tone={
+                      isReadyToSave
+                        ? "emerald"
+                        : isPaused
+                        ? "amber"
+                        : progress?.face_detected
+                        ? "emerald"
+                        : "sky"
+                    }
+                    label={stageInfo.desc}
+                    className="h-[88%] w-auto"
+                  />
+                </div>
 
                 {/* Top Overlay: Pose badge & pause toggle */}
                 <div className="absolute top-3 inset-x-3 flex items-center justify-between pointer-events-none">

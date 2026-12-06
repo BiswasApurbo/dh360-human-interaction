@@ -4,18 +4,11 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import AsyncIterator
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response
 
-from dh360_hi.api.preview_stream import (
-    PreviewStreamingResponse,
-    find_viewer,
-    log_browser_report,
-    register_viewer,
-)
 from dh360_hi.api.security import OperatorPrincipal, OperatorScope, require_scope
 from dh360_hi.edge.authorization_controller import AuthorizationController
 
@@ -198,127 +191,6 @@ def get_authorization_preview_frame(
             "X-Capture-Timestamp": f"{frame_ts:.3f}",
             "X-Frame-Age-Ms": f"{frame_age_ms:.1f}",
             "X-Cached": "0",
-        },
-    )
-
-
-@router.post("/authorization/sessions/preview-ack")
-def confirm_authorization_preview_frame(
-    viewer: str,
-    seq: int,
-    request: Request,
-    pv_fps: float | None = None,
-    pv_shown_fps: float | None = None,
-    pv_kbps: float | None = None,
-    pv_age_ms: float | None = None,
-    pv_gap_ms: float | None = None,
-    pv_conns: int | None = None,
-    _operator: OperatorPrincipal = _authorization_manage,
-) -> dict[str, bool]:
-    """The browser received preview frame `seq`; allow newer frames to follow."""
-    flow = find_viewer(request.app, f"authorization:{viewer}")
-    flow.confirm(seq)
-    log_browser_report(
-        flow,
-        "authorization",
-        {
-            "fps": pv_fps,
-            "shown_fps": pv_shown_fps,
-            "kbps": pv_kbps,
-            "age_ms": pv_age_ms,
-            "gap_ms": pv_gap_ms,
-            "conns": pv_conns,
-        },
-    )
-    return {"ok": True}
-
-
-@router.get("/authorization/sessions/stream")
-async def stream_authorization_preview(
-    request: Request,
-    viewer: str | None = None,
-    _operator: OperatorPrincipal = _authorization_manage,
-) -> StreamingResponse:
-    """Stream the newest server camera frames with the authorization HUD as MJPEG."""
-    service = getattr(request.app.state, "service", None)
-    if service is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Application service is not initialized",
-        )
-    import asyncio
-
-    import cv2
-
-    controller = getattr(request.app.state, "authorization_controller", None)
-    flow = register_viewer(request.app, f"authorization:{viewer or ''}")
-
-    async def frame_generator() -> AsyncIterator[bytes]:
-        last_frame_id = -1
-        next_send = 0.0
-        try:
-            while not flow.replaced and not flow.is_silent():
-                if await request.is_disconnected():
-                    break
-                now = time.monotonic()
-                # The frame is picked only once it can leave, so it is never stale.
-                due = now >= next_send and flow.can_send()
-                frame_getter = getattr(service, "get_latest_camera_frame", None) or getattr(
-                    service, "get_latest_enrollment_frame", None
-                )
-                frame = frame_getter() if due and callable(frame_getter) else None
-                if (
-                    frame is None
-                    or getattr(frame, "image", None) is None
-                    or frame.frame_id == last_frame_id
-                ):
-                    await asyncio.sleep(0.01)
-                    continue
-                last_frame_id = frame.frame_id
-                tier = flow.tier
-                next_send = now + 1.0 / tier.fps
-                img = frame.image.copy()
-                h, w = img.shape[:2]
-                # The HUD is laid out for 480 px, so it is drawn before the final downscale.
-                hud_w = 480
-                if w != hud_w:
-                    img = cv2.resize(
-                        img, (hud_w, int(h * (hud_w / w))), interpolation=cv2.INTER_LINEAR
-                    )
-                current_session = controller.get_current() if controller else None
-                _render_auth_hud(img, current_session)
-                img = cv2.resize(
-                    img,
-                    (tier.width, int(img.shape[0] * tier.width / hud_w)),
-                    interpolation=cv2.INTER_AREA,
-                )
-                success, encoded = cv2.imencode(
-                    ".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, tier.quality]
-                )
-                if not success:
-                    continue
-                jpeg = encoded.tobytes()
-                frame_ts = getattr(frame, "timestamp", time.time())
-                header = (
-                    f"--frame\r\n"
-                    f"Content-Type: image/jpeg\r\n"
-                    f"Content-Length: {len(jpeg)}\r\n"
-                    f"X-Seq: {flow.sent()}\r\n"
-                    f"X-Frame-ID: {frame.frame_id}\r\n"
-                    f"X-Capture-Timestamp: {frame_ts:.3f}\r\n"
-                    f"X-Frame-Age-Ms: {max(0.0, (time.time() - frame_ts) * 1000):.1f}\r\n\r\n"
-                ).encode("ascii")
-                yield header + jpeg + b"\r\n"
-        except asyncio.CancelledError:
-            pass
-
-    return PreviewStreamingResponse(
-        frame_generator(),
-        media_type="multipart/x-mixed-replace; boundary=frame",
-        headers={
-            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
         },
     )
 

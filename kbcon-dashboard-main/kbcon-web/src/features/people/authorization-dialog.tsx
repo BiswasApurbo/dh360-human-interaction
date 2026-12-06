@@ -18,10 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/features/auth/use-auth";
-import { createPreviewStats } from "./mjpeg";
-import { runPreview } from "./preview-client";
 import { GuideFace, type GuideMode, type GuideTone } from "./guide-face";
-import { LIVE_CAMERA_PREVIEW } from "./preview-mode";
 
 interface AuthorizationSession {
   authorization_id: string;
@@ -90,10 +87,7 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
   const [session, setSession] = useState<AuthorizationSession | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [hasFrame, setHasFrame] = useState(false);
   const userStoppedRef = useRef(false);
-  const previewRef = useRef<HTMLImageElement | null>(null);
-  const statsRef = useRef<ReturnType<typeof createPreviewStats> | null>(null);
 
   const getHeaders = useCallback(async (): Promise<HeadersInit> => {
     const headers: Record<string, string> = {
@@ -109,38 +103,6 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
     }
     return headers;
   }, [user]);
-
-  // Live preview: newest frame only, closed as soon as the dialog is.
-  useEffect(() => {
-    if (!LIVE_CAMERA_PREVIEW || !user || authLoading) return;
-    const dialog = new AbortController();
-    const stats = createPreviewStats();
-    statsRef.current = stats;
-    let shownUrl: string | null = null;
-
-    void runPreview({
-      sessionsUrl: "/api/dh360/authorization/sessions",
-      getHeaders: async () => ({ Authorization: `Bearer ${await user.getIdToken()}` }),
-      stats,
-      signal: dialog.signal,
-      onFrame: (jpeg) => {
-        const image = previewRef.current;
-        if (!image) return;
-        const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
-        image.src = url;
-        if (shownUrl) URL.revokeObjectURL(shownUrl);
-        shownUrl = url;
-        setHasFrame(true);
-      },
-    });
-
-    return () => {
-      dialog.abort();
-      statsRef.current = null;
-      if (shownUrl) URL.revokeObjectURL(shownUrl);
-      setHasFrame(false);
-    };
-  }, [user, authLoading]);
 
   // Start authorization session
   const startAuthorization = useCallback(async () => {
@@ -408,25 +370,6 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
 
           {/* Live Camera Viewport with Cybernetic Reticle */}
           <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-slate-950 border border-sky-300/60 shadow-inner flex items-center justify-center group">
-            {LIVE_CAMERA_PREVIEW ? (
-              <>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  ref={previewRef}
-                  onLoad={() => statsRef.current?.drawn()}
-                  alt="Live authorization camera stream"
-                  className={`h-full w-full object-cover ${hasFrame ? "" : "hidden"}`}
-                />
-                {!hasFrame && (
-                  <div className="text-center p-4">
-                    <Loader2 className="mx-auto size-8 animate-spin text-sky-400 mb-2" />
-                    <p className="text-xs font-medium text-sky-200">
-                      Connecting to live camera feed...
-                    </p>
-                  </div>
-                )}
-              </>
-            ) : (
               <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-sky-950 via-slate-900 to-slate-950">
                 <GuideFace
                   mode={guide.mode}
@@ -435,13 +378,12 @@ function AuthorizationDialogContent({ onClose }: AuthorizationDialogContentProps
                   className="h-[92%] w-auto"
                 />
               </div>
-            )}
 
             {/* Live Indicator Badge */}
             <div className="absolute top-3 left-3 flex items-center gap-1.5 rounded-xl bg-black/65 px-2.5 py-1 backdrop-blur-md pointer-events-auto border border-white/10 shadow-sm">
               <span className="size-2 rounded-full bg-emerald-400 animate-pulse" />
               <span className="text-[11px] font-semibold text-white tracking-wide">
-                {LIVE_CAMERA_PREVIEW ? "LIVE CAMERA" : "ROBOT FACE SCAN"}
+                ROBOT FACE SCAN
               </span>
             </div>
           </div>
