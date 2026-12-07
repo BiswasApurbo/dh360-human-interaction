@@ -82,3 +82,24 @@ def test_the_worker_reopens_the_microphone_after_it_goes_silent(
     assert calls == ["terminate", "initialize"], "the device list must be refreshed"
     assert not streams, "a new stream must be opened"
     assert second.closed
+
+
+def test_an_unplugged_usb_microphone_is_waited_for_not_replaced_by_the_default() -> None:
+    capture = _capture()
+    usb = {"name": "UACDemoV1.0: USB Audio (hw:3,0)", "max_input_channels": 1}
+    camera = {"name": "USB 2.0 Camera: Audio (hw:4,0)", "max_input_channels": 1}
+    opened: list[int | None] = []
+
+    def sounddevice(devices: list[dict[str, Any]]) -> SimpleNamespace:
+        def input_stream(**kwargs: Any) -> _Stream:
+            opened.append(kwargs["device"])
+            return _Stream(chunks=1)
+
+        return SimpleNamespace(query_devices=lambda: devices, InputStream=input_stream)
+
+    capture._open_stream(sounddevice([camera, usb]))
+    with pytest.raises(OSError, match="not connected"):
+        capture._open_stream(sounddevice([camera]))
+    capture._open_stream(sounddevice([usb, camera]))
+
+    assert opened == [1, 0], "the camera's microphone must never be opened meanwhile"

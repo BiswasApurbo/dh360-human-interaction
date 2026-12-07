@@ -85,6 +85,7 @@ class SharedMicrophoneCapture:
         self.wake_detector = wake_detector or WakeWordDetector(sample_rate=sample_rate)
         self.on_wake_word = on_wake_word
         self.device_index = device_index
+        self._usb_microphone_seen = False
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -319,7 +320,12 @@ class SharedMicrophoneCapture:
             logger.warning("SharedMicrophoneCapture: cannot list audio devices: %s", exc)
             usb_index = None
         if usb_index is not None:
+            self._usb_microphone_seen = True
             candidates.append(usb_index)
+        elif self._usb_microphone_seen:
+            # Unplugged for the moment. Wait for it: the default input by then is the
+            # camera's microphone, which hears nothing, and the capture would stay on it.
+            return []
         candidates.append(None)
         return candidates
 
@@ -355,8 +361,7 @@ class SharedMicrophoneCapture:
                 "the system default input" if device is None else f"input device {device}",
             )
             return stream
-        assert failure is not None
-        raise failure
+        raise failure or OSError("USB microphone is not connected")
 
     @staticmethod
     def _close_stream(stream: Any) -> None:
