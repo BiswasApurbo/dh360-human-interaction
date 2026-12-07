@@ -7,6 +7,7 @@ from typing import Any, cast
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
+from dh360_hi.api.robot_scope import is_local_robot, local_robot_id
 from dh360_hi.api.security import (
     OperatorPrincipal,
     OperatorScope,
@@ -106,6 +107,9 @@ def list_persons(
     service = _get_service(request)
     tenant_id = request.headers.get("X-Tenant-ID")
     effective_robot_id = request.headers.get("X-Robot-ID") or robot_id
+    if effective_robot_id and is_local_robot(effective_robot_id):
+        # Everyone stored here belongs to this robot, including unstamped older profiles.
+        effective_robot_id = None
     profiles = service.list_persons(
         status=status,
         consent_status=consent_status,
@@ -159,6 +163,8 @@ def create_person(
             )
     tenant_id = request.headers.get("X-Tenant-ID") or payload.tenant_id
     robot_id = request.headers.get("X-Robot-ID") or payload.robot_id
+    if not robot_id and request.headers.get("X-Robot-Scope"):
+        robot_id = local_robot_id()
 
     command = CreatePersonCommand(
         display_name=payload.display_name,

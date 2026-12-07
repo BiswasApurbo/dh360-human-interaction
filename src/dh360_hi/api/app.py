@@ -8,11 +8,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import TYPE_CHECKING, Any
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from dh360_hi.api.event_hub import InteractionEventHub
+from dh360_hi.api.robot_scope import require_robot_scope
 from dh360_hi.api.routers.admin import router as admin_router
 from dh360_hi.api.routers.authorization import router as authorization_router
 from dh360_hi.api.routers.demo import router as demo_router
@@ -296,16 +297,17 @@ def create_app(
             content={"error": "VALIDATION_ERROR", "details": {"message": str(exc)}},
         )
 
+    robot_owned = [Depends(require_robot_scope)]
     app.include_router(health_router)
     app.include_router(interaction_router)
     app.include_router(sessions_router)
-    app.include_router(persons_router)
-    app.include_router(enrollment_router)
+    app.include_router(persons_router, dependencies=robot_owned)
+    app.include_router(enrollment_router, dependencies=robot_owned)
     app.include_router(events_router)
-    app.include_router(authorization_router)
+    app.include_router(authorization_router, dependencies=robot_owned)
     app.include_router(demo_router)
-    app.include_router(dialogue_router)
-    app.include_router(knowledge_router)
+    app.include_router(dialogue_router, dependencies=robot_owned)
+    app.include_router(knowledge_router, dependencies=robot_owned)
     app.include_router(settings_router)
     app.include_router(admin_router)
     app.include_router(kiosk_router)

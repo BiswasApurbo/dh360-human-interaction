@@ -1321,8 +1321,6 @@ class KnowledgeService:
                 continue
             if fact.robot_id and not robot_id:
                 continue
-            if fact.tenant_id and not tenant_id:
-                continue
             # Mode isolation:
             if (
                 self._active_mode_id

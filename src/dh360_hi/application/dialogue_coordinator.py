@@ -923,7 +923,8 @@ class DialogueCoordinator:
             logger.warning("Could not apply active robot configuration", exc_info=True)
 
         effective_robot_id = robot_id or (active_robot.robot_id if active_robot else None)
-        effective_tenant_id = tenant_id or (active_robot.tenant_id if active_robot else None)
+        # Knowledge belongs to the robot; who administers it must not change what it knows.
+        effective_tenant_id = tenant_id
         robot_lang: SupportedLanguage = (
             active_robot.language
             if (active_robot and active_robot.language in VALID_LANGUAGES)
@@ -1633,7 +1634,8 @@ class DialogueCoordinator:
             logger.warning("Could not apply active robot configuration", exc_info=True)
 
         effective_robot_id = robot_id or (active_robot.robot_id if active_robot else None)
-        effective_tenant_id = tenant_id or (active_robot.tenant_id if active_robot else None)
+        # Knowledge belongs to the robot; who administers it must not change what it knows.
+        effective_tenant_id = tenant_id
         robot_lang: SupportedLanguage = (
             active_robot.language
             if (active_robot and active_robot.language in VALID_LANGUAGES)

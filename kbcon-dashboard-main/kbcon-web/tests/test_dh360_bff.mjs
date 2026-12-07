@@ -20,6 +20,11 @@ import http from "node:http";
 import assert from "node:assert";
 import { handleDh360ProxyRequest, resetConfigCacheForTesting } from "../src/lib/dh360/proxy.ts";
 import { authenticateFirebaseToken } from "../src/lib/dh360/auth.ts";
+import { setRobotLookupForTesting } from "../src/lib/dh360/robot-scope.ts";
+
+// Admins in this suite are assigned one robot unless a test says otherwise.
+const oneRobot = async () => ["Kb-001"];
+setRobotLookupForTesting(oneRobot);
 
 function createMockJwt(payloadObj) {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
@@ -469,22 +474,23 @@ async function runTests() {
     assert.match(body.message, /Super Admin is restricted from accessing tenant-private data/);
   });
 
-  await test("2.4 Admin CAN modify person (within tenant) -> HTTP 200 & injects X-Tenant-ID", async () => {
+  await test("2.4 Admin CAN modify person (within tenant) -> HTTP 200 & sends the robot scope, not the admin", async () => {
     lastDh360Request = null;
     const req = new Request("http://localhost:3000/api/dh360/persons/p-100", {
       method: "PATCH",
       headers: {
         Authorization: `Bearer ${ADMIN_TOKEN}`,
         "Content-Type": "application/json",
-        "X-Robot-ID": "robot-01",
+        "X-Robot-ID": "Kb-001",
       },
       body: JSON.stringify({ consent_status: "granted" }),
     });
     const res = await handleDh360ProxyRequest(req, ["persons", "p-100"]);
     assert.strictEqual(res.status, 200);
-    assert.strictEqual(lastDh360Request.headers["x-tenant-id"], "admin-456");
+    assert.strictEqual(lastDh360Request.headers["x-tenant-id"], undefined);
+    assert.strictEqual(lastDh360Request.headers["x-robot-scope"], "Kb-001");
     assert.strictEqual(lastDh360Request.headers["x-user-role"], "admin");
-    assert.strictEqual(lastDh360Request.headers["x-robot-id"], "robot-01");
+    assert.strictEqual(lastDh360Request.headers["x-robot-id"], "Kb-001");
   });
 
   await test("2.5 Admin CAN delete person profile (within tenant) -> HTTP 204", async () => {
@@ -496,7 +502,8 @@ async function runTests() {
     const res = await handleDh360ProxyRequest(req, ["persons", "p-100"]);
     assert.strictEqual(res.status, 204);
     assert.strictEqual(lastDh360Request.method, "DELETE");
-    assert.strictEqual(lastDh360Request.headers["x-tenant-id"], "admin-456");
+    assert.strictEqual(lastDh360Request.headers["x-tenant-id"], undefined);
+    assert.strictEqual(lastDh360Request.headers["x-robot-scope"], "Kb-001");
   });
 
   await test("2.6 Admin CAN reset biometrics (within tenant) -> HTTP 204", async () => {
@@ -508,7 +515,8 @@ async function runTests() {
     const res = await handleDh360ProxyRequest(req, ["persons", "p-100", "biometrics"]);
     assert.strictEqual(res.status, 204);
     assert.strictEqual(lastDh360Request.method, "DELETE");
-    assert.strictEqual(lastDh360Request.headers["x-tenant-id"], "admin-456");
+    assert.strictEqual(lastDh360Request.headers["x-tenant-id"], undefined);
+    assert.strictEqual(lastDh360Request.headers["x-robot-scope"], "Kb-001");
   });
 
   await test("2.7 Bootstrap account with mustChangePassword=true is blocked with HTTP 403", async () => {
@@ -739,6 +747,31 @@ async function runTests() {
     assert.match(res.headers.get("content-type"), /image\/jpeg/);
     const buf = await res.arrayBuffer();
     assert.strictEqual(buf.byteLength, 4);
+  });
+
+  await test("6.1 Admin without an assigned robot cannot read people or knowledge", async () => {
+    setRobotLookupForTesting(async () => []);
+    for (const path of [["persons"], ["knowledge", "modes"]]) {
+      lastDh360Request = null;
+      const req = new Request(`http://localhost:3000/api/dh360/${path.join("/")}`, {
+        headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
+      });
+      const res = await handleDh360ProxyRequest(req, path);
+      assert.strictEqual(res.status, 403);
+      assert.strictEqual((await res.json()).error, "NO_ROBOT_ASSIGNED");
+      assert.strictEqual(lastDh360Request, null);
+    }
+    setRobotLookupForTesting(oneRobot);
+  });
+
+  await test("6.2 Admin cannot ask for a robot that is not assigned to them", async () => {
+    lastDh360Request = null;
+    const req = new Request("http://localhost:3000/api/dh360/persons?robot_id=Kb-999", {
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    const res = await handleDh360ProxyRequest(req, ["persons"]);
+    assert.strictEqual(res.status, 403);
+    assert.strictEqual(lastDh360Request, null);
   });
 
   await stopMockServer();

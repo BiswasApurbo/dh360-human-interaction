@@ -82,7 +82,8 @@ export function useKnowledgeModes(categoryFilter?: string, statusFilter?: string
       });
 
       if (!res.ok) {
-        throw new Error(`Failed to load knowledge modes: HTTP ${res.status}`);
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.message || `Failed to load knowledge modes: HTTP ${res.status}`);
       }
 
       const data = await res.json();

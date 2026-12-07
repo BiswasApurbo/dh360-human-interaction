@@ -65,7 +65,7 @@ export function usePeople(robotId?: string) {
           throw new Error("Authentication required. Please check your login session.");
         }
         if (res.status === 403) {
-          throw new Error("Access forbidden: SuperAdmin or Admin role required.");
+          throw new Error(errData?.message || "Access forbidden: SuperAdmin or Admin role required.");
         }
         if (res.status === 502) {
           throw new Error(errData?.message || "Gateway error: Backend rejected operator token.");

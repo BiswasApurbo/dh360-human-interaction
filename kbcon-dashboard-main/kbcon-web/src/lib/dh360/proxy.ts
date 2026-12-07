@@ -12,6 +12,7 @@
 import { authenticateFirebaseToken } from "./auth.ts";
 import { ConfigurationError, getDh360Config, resetConfigCacheForTesting } from "./config.ts";
 import { checkPermission } from "./permissions.ts";
+import { assignedRobotIds, ROBOT_OWNED_PATH } from "./robot-scope.ts";
 
 export { resetConfigCacheForTesting };
 
@@ -125,6 +126,42 @@ export async function handleDh360ProxyRequest(
     );
   }
 
+  // 4.1 People and knowledge belong to robots: an admin needs a current assignment
+  let robotScope: string[] | null = null;
+  const requestedRobot =
+    request.headers.get("x-robot-id") ||
+    incomingUrl.searchParams.get("robot_id") ||
+    (typeof requestBodyObj?.robot_id === "string" ? requestBodyObj.robot_id : null);
+  if (principal.role === "admin" && ROBOT_OWNED_PATH.test(subpath)) {
+    try {
+      robotScope = await assignedRobotIds(principal.uid, authHeader!.replace(/^Bearer\s+/i, ""));
+    } catch (err: unknown) {
+      console.error("[dh360] robot assignment lookup failed:", err);
+      return Response.json(
+        {
+          error: "ASSIGNMENT_UNAVAILABLE",
+          message: "Could not check your robot assignment. Please try again.",
+        },
+        { status: 503 }
+      );
+    }
+    if (robotScope.length === 0) {
+      return Response.json(
+        {
+          error: "NO_ROBOT_ASSIGNED",
+          message: "No robot is assigned to your account. Ask the Super Admin to assign one.",
+        },
+        { status: 403 }
+      );
+    }
+    if (requestedRobot && !robotScope.includes(requestedRobot)) {
+      return Response.json(
+        { error: "FORBIDDEN", message: "That robot is not assigned to your account." },
+        { status: 403 }
+      );
+    }
+  }
+
   // 5. Construct upstream destination URL safely
   let config: ReturnType<typeof getDh360Config>;
   try {
@@ -153,11 +190,10 @@ export async function handleDh360ProxyRequest(
     );
   }
 
-  // 6. Build upstream request headers with multi-tenant context
+  // 6. Build upstream request headers with caller and robot context
   const upstreamHeaders = new Headers();
   upstreamHeaders.set("Authorization", `Bearer ${config.operatorToken}`);
   upstreamHeaders.set("Connection", "keep-alive");
-  upstreamHeaders.set("X-Tenant-ID", principal.uid);
   upstreamHeaders.set("X-User-Role", principal.role);
   upstreamHeaders.set("X-User-ID", principal.uid);
   if (principal.email) {
@@ -169,8 +205,13 @@ export async function handleDh360ProxyRequest(
     upstreamHeaders.set("X-User-Name", clientUserName);
   }
 
-  // Forward client X-Robot-ID header if provided
-  const robotIdHeader = request.headers.get("x-robot-id");
+  // The robot refuses an admin whose assignments do not include it
+  if (robotScope) {
+    upstreamHeaders.set("X-Robot-Scope", robotScope.join(","));
+  }
+  const robotIdHeader =
+    request.headers.get("x-robot-id") ||
+    (robotScope?.length === 1 ? robotScope[0] : null);
   if (robotIdHeader) {
     upstreamHeaders.set("X-Robot-ID", robotIdHeader);
   }
