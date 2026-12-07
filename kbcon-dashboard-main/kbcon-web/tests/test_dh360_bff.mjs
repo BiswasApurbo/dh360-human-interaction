@@ -18,9 +18,12 @@
 
 import http from "node:http";
 import assert from "node:assert";
-import { handleDh360ProxyRequest, resetConfigCacheForTesting } from "../src/lib/dh360/proxy.ts";
+import {
+  handleDh360ProxyRequest,
+  resetConfigCacheForTesting,
+  setRobotLookupForTesting,
+} from "../src/lib/dh360/proxy.ts";
 import { authenticateFirebaseToken } from "../src/lib/dh360/auth.ts";
-import { setRobotLookupForTesting } from "../src/lib/dh360/robot-scope.ts";
 
 // Admins in this suite are assigned one robot unless a test says otherwise.
 const oneRobot = async () => ["Kb-001"];

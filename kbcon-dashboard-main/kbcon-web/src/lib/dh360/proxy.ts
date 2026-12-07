@@ -12,9 +12,9 @@
 import { authenticateFirebaseToken } from "./auth.ts";
 import { ConfigurationError, getDh360Config, resetConfigCacheForTesting } from "./config.ts";
 import { checkPermission } from "./permissions.ts";
-import { assignedRobotIds, ROBOT_OWNED_PATH } from "./robot-scope.ts";
+import { assignedRobotIds, ROBOT_OWNED_PATH, setRobotLookupForTesting } from "./robot-scope.ts";
 
-export { resetConfigCacheForTesting };
+export { resetConfigCacheForTesting, setRobotLookupForTesting };
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4MB limit for JSON bodies (supports audio uploads)
 
