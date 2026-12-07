@@ -33,6 +33,10 @@ MAX_PRE_ROLL_CHUNKS = int(PRE_ROLL_SECONDS * 1000 / CHUNK_MS)  # ~50 chunks = 48
 # Room for the audio spoken while the speech service connects or the network stalls
 # (1000 chunks = 30 s, under 1 MB). Memory only; nothing is stored.
 ACTIVE_QUEUE_CHUNKS = 1000
+# Audio the sound driver holds while this process is busy. The default is under 0.2 s,
+# which the loaded Pi overran, losing audio in the middle of the wake word. Reads still
+# return every chunk as soon as it arrives, so a larger buffer adds no delay.
+DEVICE_BUFFER_SECONDS = 1.0
 
 
 # Entries that are not a physical microphone, or are one that is not the robot's.
@@ -327,6 +331,7 @@ class SharedMicrophoneCapture:
                     dtype="int16",
                     blocksize=self.chunk_samples,
                     device=device,
+                    latency=DEVICE_BUFFER_SECONDS,
                 )
                 stream.start()
             except Exception as exc:
