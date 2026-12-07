@@ -375,9 +375,7 @@ export async function authenticateFirebaseToken(
         const effectiveRole =
           (decoded.role as string) ||
           payload.role ||
-          (email === "digitalhealthbd360@gmail.com" ||
-            email === "apurbobiswas32@gmail.com" ||
-            email === "superadmin@gmail.com"
+          (email === "digitalhealthbd360@gmail.com"
             ? "superAdmin"
             : undefined);
         if (effectiveRole !== "superAdmin" && effectiveRole !== "admin") {
@@ -549,9 +547,7 @@ export async function authenticateFirebaseToken(
     const email = (payload.email || "").toLowerCase();
     const role =
       payload.role ||
-      (email === "digitalhealthbd360@gmail.com" ||
-        email === "apurbobiswas32@gmail.com" ||
-        email === "superadmin@gmail.com"
+      (email === "digitalhealthbd360@gmail.com"
         ? "superAdmin"
         : undefined);
     if (role !== "superAdmin" && role !== "admin") {

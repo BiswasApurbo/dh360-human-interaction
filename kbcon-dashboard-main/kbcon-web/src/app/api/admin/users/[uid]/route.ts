@@ -69,9 +69,7 @@ export async function PATCH(request: Request, context: RouteParams) {
     const targetClaims = (targetUser.customClaims as Record<string, unknown>) || {};
     const isTargetSuper =
       targetClaims.role === "superAdmin" ||
-      targetUser.email === "digitalhealthbd360@gmail.com" ||
-      targetUser.email === "superadmin@gmail.com" ||
-      targetUser.email === "apurbobiswas32@gmail.com";
+      targetUser.email === "digitalhealthbd360@gmail.com";
 
     // Protect Super Admin from demotion or deactivation
     if (isTargetSuper && (body.active === false || body.role === "admin")) {
@@ -219,9 +217,7 @@ export async function DELETE(request: Request, context: RouteParams) {
     const targetClaims = (targetUser.customClaims as Record<string, unknown>) || {};
     const isTargetSuper =
       targetClaims.role === "superAdmin" ||
-      targetUser.email === "digitalhealthbd360@gmail.com" ||
-      targetUser.email === "superadmin@gmail.com" ||
-      targetUser.email === "apurbobiswas32@gmail.com";
+      targetUser.email === "digitalhealthbd360@gmail.com";
 
     if (isTargetSuper) {
       return NextResponse.json(

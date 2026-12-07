@@ -57,7 +57,7 @@ async function run() {
   // ---------------------------------------------------------------------------
   // Setup: Provision Super Admin, Admin A, Admin B, and Robots R001 & R002
   // ---------------------------------------------------------------------------
-  const superUid = "vFeeu9SZwIOiMCkxuMZ2ZGx3V4t2"; // apurbobiswas32@gmail.com
+  const superUid = "SWUY3vnq4MblnDvSencCYS7iOeH2"; // digitalhealthbd360@gmail.com
   const superToken = await getIdToken(superUid, { role: "superAdmin" });
 
   const adminAUid = "audit-admin-a-" + Date.now();
