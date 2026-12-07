@@ -799,8 +799,7 @@
     const touchLeft = document.getElementById("touch-left");
     const touchRight = document.getElementById("touch-right");
 
-    touchLeft.addEventListener("pointerdown", async (e) => {
-      createRipple(e, touchLeft);
+    async function toggleMute() {
       try {
         const resp = await fetch("/kiosk/mute", { method: "POST" });
         if (resp.ok) {
@@ -813,10 +812,9 @@
       } catch (err) {
         console.error("Mute error:", err);
       }
-    });
+    }
 
-    touchRight.addEventListener("pointerdown", async (e) => {
-      createRipple(e, touchRight);
+    async function interruptSpeech() {
       try {
         const resp = await fetch("/kiosk/interrupt", { method: "POST" });
         if (resp.ok) {
@@ -828,7 +826,60 @@
       } catch (err) {
         console.error("Interrupt error:", err);
       }
-    });
+    }
+
+    // The touch panel adds false ("ghost") contacts in the same row as a real finger,
+    // sometimes a few milliseconds before it and on the other half of the screen. So
+    // contacts that overlap are treated as one tap, and only the one that stayed down
+    // longest counts. When two lasted equally long, interrupt wins over mute.
+    const TOUCH_SETTLE_MS = 80;
+    const TOUCH_TIE_MS = 12;
+    const TOUCH_STUCK_MS = 1500;
+    const contacts = new Map();
+    let settleTimer = null;
+    let stuckTimer = null;
+
+    function intendedContact(list) {
+      const longest = Math.max(...list.map((c) => c.duration));
+      const close = list.filter((c) => longest - c.duration <= TOUCH_TIE_MS);
+      return close.find((c) => c.zone === touchRight) || close.find((c) => c.duration === longest);
+    }
+
+    function finishTap() {
+      clearTimeout(settleTimer);
+      clearTimeout(stuckTimer);
+      settleTimer = stuckTimer = null;
+      if (!contacts.size) return;
+      // A release that never arrived counts as held the whole time.
+      const list = [...contacts.values()].map((c) => ({ ...c, duration: c.duration ?? TOUCH_STUCK_MS }));
+      contacts.clear();
+      const tap = intendedContact(list);
+      createRipple(tap, tap.zone);
+      if (tap.zone === touchRight) interruptSpeech();
+      else toggleMute();
+    }
+
+    function onContactDown(zone, e) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+      contacts.set(e.pointerId, { zone, clientX: e.clientX, clientY: e.clientY, start: e.timeStamp, duration: null });
+      if (!stuckTimer) stuckTimer = setTimeout(finishTap, TOUCH_STUCK_MS);
+    }
+
+    function onContactUp(e) {
+      const contact = contacts.get(e.pointerId);
+      if (!contact || contact.duration !== null) return;
+      contact.duration = e.timeStamp - contact.start;
+      if ([...contacts.values()].every((c) => c.duration !== null)) {
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(finishTap, TOUCH_SETTLE_MS);
+      }
+    }
+
+    touchLeft.addEventListener("pointerdown", (e) => onContactDown(touchLeft, e));
+    touchRight.addEventListener("pointerdown", (e) => onContactDown(touchRight, e));
+    window.addEventListener("pointerup", onContactUp);
+    window.addEventListener("pointercancel", onContactUp);
 
     // Server-Sent Events (SSE) with Auto-reconnection
     let eventSource = null;
