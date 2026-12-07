@@ -38,8 +38,9 @@ DEFAULT_WAKE_VARIANTS = (
 
 # The robot's USB microphone is quiet: a clear "Hey KB" peaks near 5000 of 32767, and the
 # model then hears "hey" but never the whole phrase. The model gets a louder copy; the
-# audio that goes on to speech recognition is not touched.
-WAKE_INPUT_GAIN = 4.0
+# audio that goes on to speech recognition is not touched. A normal speaking voice peaks
+# nearer 1600: of four such "Hey KB"s, a 4x copy matched none and an 8x copy matched three.
+WAKE_INPUT_GAIN = 8.0
 
 
 def amplify_pcm(audio_data: bytes, gain: float) -> bytes:
