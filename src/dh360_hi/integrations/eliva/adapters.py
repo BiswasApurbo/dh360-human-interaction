@@ -1340,15 +1340,47 @@ ENGLISH_BRAND_SPEECH = "KB Khan"
 _BRAND_LATIN_ONLY = re.compile(_BRAND_LATIN)
 
 
+# Written short, a title is read as a clipped syllable or as letters, so it is spoken in full.
+# Each row: the written forms, the Bangla word, the English word.
+_SHORT_FORMS = (
+    (r"মোঃ|মো[:.]|(?:Md|Mohd)(?![A-Za-z])\.?", "মোহাম্মদ", "Mohammad"),
+    (r"ডাঃ|ডা[:.]", "ডাক্তার", "Doctor"),
+    (r"ডঃ|ড[:.]|Dr\.", "ডক্টর", "Doctor"),
+    (r"Prof\.", "প্রফেসর", "Professor"),
+    (r"Engr\.", "ইঞ্জিনিয়ার", "Engineer"),
+    (r"Brig\.", "ব্রিগেডিয়ার", "Brigadier"),
+    (r"Gen\.", "জেনারেল", "General"),
+)
+# A short form must start a word, so a word that merely ends in these letters is left alone.
+_SHORT_FORM_PATTERNS = tuple(
+    (re.compile(rf"(?<![A-Za-z0-9\u0980-\u09ff@./])(?:{written})[ \t]*"), bangla, english)
+    for written, bangla, english in _SHORT_FORMS
+)
+
+
+def _expand_short_forms(text: str, bangla: bool) -> str:
+    """Replace short titles with the words a person would say."""
+    for pattern, bangla_word, english_word in _SHORT_FORM_PATTERNS:
+        word = bangla_word if bangla else english_word
+
+        def replace(match: re.Match[str], word: str = word) -> str:
+            following = match.string[match.end() : match.end() + 1]
+            return f"{word} " if following.isalnum() or following > "\u0980" else match.group()
+
+        text = pattern.sub(replace, text)
+    return text
+
+
 def prepare_english_speech(text: str) -> str:
-    """Say the robot's name as one name in English; the displayed answer is never changed."""
+    """Adjust English text for pronunciation only; the displayed answer is never changed."""
     spoken = _BRAND_WITH_ECHO.sub(
         lambda match: (
             ENGLISH_BRAND_SPEECH if _BRAND_LATIN_ONLY.search(match.group()) else match.group()
         ),
         text,
     )
-    return _BRAND_LATIN_ONLY.sub(ENGLISH_BRAND_SPEECH, spoken)
+    spoken = _BRAND_LATIN_ONLY.sub(ENGLISH_BRAND_SPEECH, spoken)
+    return _expand_short_forms(spoken, bangla=False)
 
 
 def _break_long_sentence(sentence: str, limit: int) -> str:
@@ -1372,6 +1404,7 @@ def prepare_bangla_speech(text: str) -> str:
     """Adjust Bangla text for pronunciation only; the displayed answer is never changed."""
     spoken = _BRAND_WITH_ECHO.sub("কেবিকন", text)
     spoken = _BRAND_MISPRONOUNCED.sub("কেবিকন", spoken)
+    spoken = _expand_short_forms(spoken, bangla=True)
     # Odd entries are the sentence endings and following space, kept exactly as written.
     parts = re.split(r"((?:[।!?]|\.(?=\s|$))+\s*|\n+)", spoken)
     return "".join(
