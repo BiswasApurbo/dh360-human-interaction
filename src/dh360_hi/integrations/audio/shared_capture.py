@@ -17,6 +17,7 @@ import contextlib
 import logging
 import queue
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -37,6 +38,9 @@ ACTIVE_QUEUE_CHUNKS = 1000
 # which the loaded Pi overran, losing audio in the middle of the wake word. Reads still
 # return every chunk as soon as it arrives, so a larger buffer adds no delay.
 DEVICE_BUFFER_SECONDS = 1.0
+# A microphone that drops off USB raises nothing: audio simply stops arriving and a
+# plain read waits forever. This long without a chunk means the stream must be reopened.
+DEVICE_STALL_SECONDS = 3.0
 
 
 # Entries that are not a physical microphone, or are one that is not the robot's.
@@ -354,12 +358,46 @@ class SharedMicrophoneCapture:
         assert failure is not None
         raise failure
 
+    @staticmethod
+    def _close_stream(stream: Any) -> None:
+        """Release a stream. A removed device fails to stop, but must still be closed."""
+        if stream is None:
+            return
+        with contextlib.suppress(Exception):
+            stream.abort()
+        with contextlib.suppress(Exception):
+            stream.close()
+
+    def _read_chunk(self, stream: Any) -> tuple[Any, bool] | None:
+        """Wait for one chunk without blocking in the driver; None when stopping.
+
+        Raises OSError if the device stops delivering audio.
+        """
+        deadline = time.monotonic() + DEVICE_STALL_SECONDS
+        while not self._stop_event.is_set():
+            if stream.read_available >= self.chunk_samples:
+                data, overflowed = stream.read(self.chunk_samples)
+                return data, overflowed
+            if time.monotonic() >= deadline:
+                raise OSError("microphone stopped delivering audio")
+            self._stop_event.wait(0.01)
+        return None
+
     def _capture_worker(self) -> None:
         """Continuous background capture loop with automatic device reconnection."""
+        refresh_devices = False
         while not self._stop_event.is_set():
             stream = None
             try:
                 import sounddevice as sd
+
+                if refresh_devices:
+                    # PortAudio lists devices once; without this a replugged
+                    # microphone can be missed and the camera's chosen instead.
+                    with contextlib.suppress(Exception):
+                        sd._terminate()
+                        sd._initialize()
+                    refresh_devices = False
 
                 # Open 16kHz mono int16 stream, chosen again after every reconnect
                 stream = self._open_stream(sd)
@@ -369,24 +407,27 @@ class SharedMicrophoneCapture:
                 logger.info("SharedMicrophoneCapture: audio input stream opened successfully")
 
                 while not self._stop_event.is_set():
-                    audio_data, overflowed = stream.read(self.chunk_samples)
+                    chunk = self._read_chunk(stream)
+                    if chunk is None:
+                        break
+                    audio_data, overflowed = chunk
                     if overflowed:
                         logger.debug("SharedMicrophoneCapture: audio buffer overflowed")
                     raw_bytes = audio_data.tobytes()
                     self._process_chunk(raw_bytes)
 
             except Exception as exc:
+                refresh_devices = True
                 with self._lock:
                     self._is_hardware_available = False
                 logger.warning(
                     "SharedMicrophoneCapture: audio device error (%s); retrying in 2s...",
                     type(exc).__name__,
                 )
+                self._close_stream(stream)
+                stream = None
                 # Sleep with stop event awareness
                 self._stop_event.wait(2.0)
 
             finally:
-                if stream is not None:
-                    with contextlib.suppress(Exception):
-                        stream.stop()
-                        stream.close()
+                self._close_stream(stream)
