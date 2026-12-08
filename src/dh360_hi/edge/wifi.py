@@ -17,11 +17,12 @@ logger = logging.getLogger(__name__)
 
 Runner = Callable[[Sequence[str], float], "subprocess.CompletedProcess[str]"]
 
-_CONNECT_WAIT_SECONDS = 30
-# After nmcli reports an error, how long to watch for the connection coming up anyway.
-_SETTLE_CHECKS = 5
-_SETTLE_SECONDS = 2.0
-_RESTORE_WAIT_SECONDS = 20
+# A join is watched, not waited on: after a rejected password NetworkManager asks the
+# desktop for a new one, which puts the system's own dialog over the robot's screen.
+_WATCH_SECONDS = 0.4
+_WATCH_CHECKS = 100
+# Checks in a row without the profile being activated or activating: it was given up.
+_GONE_CHECKS = 5
 
 
 class WifiUnavailableError(RuntimeError):
@@ -180,10 +181,36 @@ class WifiManager:
         finally:
             self._change_lock.release()
 
-    def _any_activated(self, profiles: set[str]) -> bool:
-        """Whether one of ``profiles`` is a fully activated connection right now."""
+    def _profile_state(self, profile: str) -> str | None:
+        """``activating``, ``activated``, or ``None`` if the profile is not in use."""
         rows = self._lines("-f", "UUID,TYPE,STATE", "connection", "show", "--active")
-        return any(len(row) >= 3 and row[0] in profiles and row[2] == "activated" for row in rows)
+        return next((row[2] for row in rows if len(row) >= 3 and row[0] == profile), None)
+
+    def _asking_for_password(self) -> bool:
+        return any(
+            len(row) >= 2 and row[0] == "wifi" and "need authentication" in row[1]
+            for row in self._lines("-f", "TYPE,STATE", "device")
+        )
+
+    def _watch(self, profile: str) -> str:
+        """Follow the activation of ``profile`` until it succeeds or is rejected."""
+        asked = False
+        gone = 0
+        for _ in range(_WATCH_CHECKS):
+            self._sleep(_WATCH_SECONDS)
+            state = self._profile_state(profile)
+            if state == "activated":
+                return "ok"
+            gone = gone + 1 if state is None else 0
+            if gone >= _GONE_CHECKS:
+                break
+            # Every activation passes through this state for a few milliseconds, so
+            # only a request seen twice in a row means the password was rejected.
+            asking = state is not None and self._asking_for_password()
+            if asked and asking:
+                return "wrong_password"
+            asked = asking
+        return "failed"
 
     def _key_management(self, ssid: str) -> str:
         """``sae`` for a WPA3-only network, otherwise ``wpa-psk``."""
@@ -197,10 +224,11 @@ class WifiManager:
         previous = self._active_profile()
         before = self._profile_ids()
         saved = self._saved().get(ssid)
-        wait = str(_CONNECT_WAIT_SECONDS)
+        target: str | None = None
         try:
             if saved and not password:
-                result = self._up(saved, wait)
+                target = saved
+                result = self._up(saved)
             elif password:
                 # Write the profile in full: "device wifi connect" can fail to work out
                 # the security type and report a good password as a bad one.
@@ -208,46 +236,41 @@ class WifiManager:
                     "connection", "add", "type", "wifi", "con-name", ssid, "ssid", ssid,
                     "wifi-sec.key-mgmt", self._key_management(ssid), "wifi-sec.psk", password,
                 )  # fmt: skip
-                if result.returncode == 0:
-                    created = self._profile_ids() - before
-                    result = self._up(next(iter(created)), wait) if created else result
+                target = next(iter(self._profile_ids() - before), None)
+                if result.returncode == 0 and target:
+                    result = self._up(target)
             else:
-                result = self._nmcli(
-                    "-w", wait, "device", "wifi", "connect", ssid,
-                    timeout=_CONNECT_WAIT_SECONDS + 10,
-                )  # fmt: skip
-            outcome = "ok" if result.returncode == 0 else _failure_reason(result.stderr)
-            if outcome != "ok":
+                result = self._nmcli("-w", "0", "device", "wifi", "connect", ssid)
+                target = next(iter(self._profile_ids() - before), None)
+            if result.returncode != 0:
+                outcome = _failure_reason(result.stderr)
                 # nmcli's own words, which never contain the password.
                 logger.warning("nmcli: %s", result.stderr.replace(password or "\0", "***").strip())
+            else:
+                outcome = self._watch(target) if target else "failed"
         except WifiUnavailableError:
             outcome = "failed"
-
-        # The join can complete after nmcli has given up, so trust the actual state. Only
-        # the profile just tried counts: an older one for the same name may have
-        # reconnected by itself, which says nothing about the password just typed.
-        if outcome not in ("ok", "not_permitted"):
-            tried = {saved} if saved and not password else self._profile_ids() - before
-            for _ in range(_SETTLE_CHECKS):
-                if self._any_activated(tried):
-                    outcome = "ok"
-                    break
-                self._sleep(_SETTLE_SECONDS)
 
         if outcome == "ok":
             # An older profile for this name may hold an outdated password.
             if password:
                 self._forget(ssid, keep=self._profile_ids() - before)
         else:
-            for profile in self._profile_ids() - before:
+            # Removing or stopping the attempt also withdraws the desktop's password dialog.
+            created = self._profile_ids() - before
+            for profile in created:
                 self._nmcli("connection", "delete", "uuid", profile)
+            if target and target not in created:
+                self._nmcli("-w", "0", "connection", "down", "uuid", target)
+            # Not waited for, so the screen can show the reason at once.
             if previous:
-                self._up(previous, str(_RESTORE_WAIT_SECONDS))
+                self._up(previous)
         logger.warning("Wi-Fi change requested from the robot screen: %s", outcome)
         return outcome
 
-    def _up(self, profile: str, wait: str) -> subprocess.CompletedProcess[str]:
-        return self._nmcli("-w", wait, "connection", "up", "uuid", profile, timeout=int(wait) + 10)
+    def _up(self, profile: str) -> subprocess.CompletedProcess[str]:
+        """Start activating ``profile`` and return without waiting for it."""
+        return self._nmcli("-w", "0", "connection", "up", "uuid", profile)
 
     def _forget(self, ssid: str, keep: set[str]) -> None:
         if not keep:

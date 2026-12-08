@@ -17,9 +17,10 @@ SECRET = "correct-horse-battery"
 
 
 class FakeNmcli:
-    def __init__(self, connect_error: str = "", joins_anyway: bool = False) -> None:
+    def __init__(self, connect_error: str = "", rejects: bool = False) -> None:
         self.connect_error = connect_error
-        self.joins_anyway = joins_anyway
+        # The router refuses the password and NetworkManager asks for another.
+        self.rejects = rejects
         self.attempted = ""
         self.profiles = {"old-id": "Home"}
         self.calls: list[tuple[str, ...]] = []
@@ -31,8 +32,9 @@ class FakeNmcli:
         if args[-2:] == ("connection", "show") and "UUID,TYPE" in args:
             out = "".join(f"{uuid}:802-11-wireless\n" for uuid in self.profiles)
         elif args[-1] == "--active" and "UUID,TYPE,STATE" in args:
-            if self.attempted and (self.joins_anyway or not self.connect_error):
-                out = "new-id:802-11-wireless:activated\n"
+            if self.attempted:
+                state = "activating" if self.rejects else "activated"
+                out = f"{self.attempted}:802-11-wireless:{state}\n"
         elif args[-1] == "--active":
             out = "old-id:802-11-wireless\n"
         elif args[1:4] == ("-f", "UUID", "connection"):
@@ -40,7 +42,10 @@ class FakeNmcli:
         elif "802-11-wireless.ssid" in args:
             out = f"802-11-wireless.ssid:{self.profiles[args[-1]]}\n"
         elif "TYPE,STATE" in args:
-            out = "wifi:connected (site only)\nloopback:connected (externally)\n"
+            state = "connected (site only)"
+            if self.rejects and self.attempted:
+                state = "connecting (need authentication)"
+            out = f"wifi:{state}\nloopback:connected (externally)\n"
         elif "IN-USE,SSID" in args:
             out = "*:Home\n :Cafe\n"
         elif "SECURITY,SSID" in args:
@@ -53,10 +58,14 @@ class FakeNmcli:
         elif "add" in args:
             self.profiles["new-id"] = args[args.index("ssid") + 1]
         elif "up" in args:
-            if args[-1] == "new-id":
-                self.attempted = "new-id"
+            # Going back to the old Wi-Fi is not part of the attempt.
+            if args[-1] == "new-id" or not self.attempted:
                 if self.connect_error:
                     code, err = 4, self.connect_error
+                else:
+                    self.attempted = args[-1]
+        elif "down" in args:
+            self.attempted = ""
         elif "delete" in args:
             del self.profiles[args[-1]]
         return subprocess.CompletedProcess(args, code, out, err)
@@ -98,10 +107,38 @@ def test_failure_removes_the_new_profile_and_returns_to_the_old_wifi(error, reas
     assert nmcli.calls[-1][-3:] == ("up", "uuid", "old-id")
 
 
-def test_a_join_that_completes_after_an_error_is_reported_as_connected() -> None:
-    nmcli = FakeNmcli("Error: Timeout expired (30 seconds)", joins_anyway=True)
-    assert _manager(nmcli).connect("Cafe", SECRET) == "ok"
-    assert "new-id" in nmcli.profiles
+def test_a_rejected_password_is_cancelled_without_waiting_for_the_system_dialog() -> None:
+    nmcli = FakeNmcli(rejects=True)
+    pauses: list[float] = []
+    manager = WifiManager(nmcli, sleep=pauses.append)
+    assert manager.connect("Cafe", SECRET) == "wrong_password"
+    assert sum(pauses) < 2
+    assert set(nmcli.profiles) == {"old-id"}
+    assert nmcli.calls[-1] == ("-w", "0", "connection", "up", "uuid", "old-id")
+
+
+def test_a_rejected_saved_password_stops_that_profile_but_keeps_it() -> None:
+    nmcli = FakeNmcli(rejects=True)
+    nmcli.profiles["cafe-id"] = "Cafe"
+    assert _manager(nmcli).connect("Cafe") == "wrong_password"
+    assert ("-w", "0", "connection", "down", "uuid", "cafe-id") in nmcli.calls
+    assert "cafe-id" in nmcli.profiles
+
+
+def test_a_passing_password_request_is_not_a_rejection() -> None:
+    nmcli = FakeNmcli()
+    polls = iter(["activating", "activating", "activated"])
+    requests = iter(["connecting (need authentication)", "connecting (configuring)"])
+
+    def runner(args, timeout):
+        if args[-1] == "--active" and "UUID,TYPE,STATE" in args:
+            row = f"new-id:802-11-wireless:{next(polls)}\n"
+            return subprocess.CompletedProcess(args, 0, row, "")
+        if "TYPE,STATE" in args and args[-1] == "device":
+            return subprocess.CompletedProcess(args, 0, f"wifi:{next(requests)}\n", "")
+        return nmcli(args, timeout)
+
+    assert _manager(runner).connect("Cafe", SECRET) == "ok"
 
 
 @pytest.mark.parametrize(("ssid", "kind"), [("Cafe", "wpa-psk"), ("New Standard", "sae")])
@@ -120,7 +157,7 @@ def test_a_new_password_replaces_the_old_profile_for_that_name() -> None:
 
 
 def test_the_old_profile_coming_back_does_not_make_a_wrong_password_right() -> None:
-    nmcli = FakeNmcli("Error: Secrets were required, but not provided.")
+    nmcli = FakeNmcli()
     nmcli.profiles["stale-id"] = "Cafe"
 
     def reconnects_with_the_old_profile(args, timeout):
@@ -128,14 +165,14 @@ def test_the_old_profile_coming_back_does_not_make_a_wrong_password_right() -> N
             return subprocess.CompletedProcess(args, 0, "stale-id:802-11-wireless:activated\n", "")
         return nmcli(args, timeout)
 
-    assert _manager(reconnects_with_the_old_profile).connect("Cafe", SECRET) == "wrong_password"
+    assert _manager(reconnects_with_the_old_profile).connect("Cafe", SECRET) == "failed"
     assert set(nmcli.profiles) == {"old-id", "stale-id"}
 
 
 def test_saved_network_reconnects_without_a_password() -> None:
     nmcli = FakeNmcli()
     assert _manager(nmcli).connect("Home") == "ok"
-    assert any(call[-3:] == ("up", "uuid", "old-id") for call in nmcli.calls)
+    assert ("-w", "0", "connection", "up", "uuid", "old-id") in nmcli.calls
 
 
 def test_a_timeout_never_repeats_the_password() -> None:
