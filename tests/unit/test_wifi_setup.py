@@ -11,9 +11,23 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from dh360_hi.api.routers.wifi import get_wifi_manager, router
-from dh360_hi.edge.wifi import WifiManager, WifiUnavailableError
+from dh360_hi.edge.wifi import WifiManager, WifiUnavailableError, _NmcliActivation
 
 SECRET = "correct-horse-battery"
+
+
+class FakeActivation:
+    def __init__(self, nmcli: FakeNmcli, profile: str) -> None:
+        self.nmcli = nmcli
+        nmcli.calls.append(("activate", profile))
+        if not nmcli.connect_error:
+            nmcli.attempted = profile
+
+    def error(self) -> str | None:
+        return self.nmcli.connect_error or None
+
+    def stop(self) -> None:
+        self.nmcli.calls.append(("stop",))
 
 
 class FakeNmcli:
@@ -57,13 +71,6 @@ class FakeNmcli:
             )
         elif "add" in args:
             self.profiles["new-id"] = args[args.index("ssid") + 1]
-        elif "up" in args:
-            # Going back to the old Wi-Fi is not part of the attempt.
-            if args[-1] == "new-id" or not self.attempted:
-                if self.connect_error:
-                    code, err = 4, self.connect_error
-                else:
-                    self.attempted = args[-1]
         elif "down" in args:
             self.attempted = ""
         elif "delete" in args:
@@ -71,8 +78,11 @@ class FakeNmcli:
         return subprocess.CompletedProcess(args, code, out, err)
 
 
-def _manager(nmcli) -> WifiManager:
-    return WifiManager(nmcli, sleep=lambda _seconds: None)
+def _manager(nmcli, fake: FakeNmcli | None = None) -> WifiManager:
+    fake = fake or nmcli
+    return WifiManager(
+        nmcli, sleep=lambda _seconds: None, activate=lambda p: FakeActivation(fake, p)
+    )
 
 
 def test_scan_lists_each_name_once_with_the_current_one_first() -> None:
@@ -110,11 +120,29 @@ def test_failure_removes_the_new_profile_and_returns_to_the_old_wifi(error, reas
 def test_a_rejected_password_is_cancelled_without_waiting_for_the_system_dialog() -> None:
     nmcli = FakeNmcli(rejects=True)
     pauses: list[float] = []
-    manager = WifiManager(nmcli, sleep=pauses.append)
+    manager = WifiManager(nmcli, pauses.append, lambda p: FakeActivation(nmcli, p))
     assert manager.connect("Cafe", SECRET) == "wrong_password"
     assert sum(pauses) < 2
     assert set(nmcli.profiles) == {"old-id"}
-    assert nmcli.calls[-1] == ("-w", "0", "connection", "up", "uuid", "old-id")
+    # The attempt is removed before nmcli is ended, so its question is never passed on.
+    assert nmcli.calls[-3:] == [
+        ("connection", "delete", "uuid", "new-id"),
+        ("stop",),
+        ("-w", "0", "connection", "up", "uuid", "old-id"),
+    ]
+
+
+def test_a_new_profile_is_automatic_only_once_it_has_connected() -> None:
+    nmcli = FakeNmcli()
+    assert _manager(nmcli).connect("Cafe", SECRET) == "ok"
+    added = next(call for call in nmcli.calls if "add" in call)
+    assert added[added.index("connection.autoconnect") + 1] == "no"
+    modify = ("connection", "modify", "uuid", "new-id", "connection.autoconnect", "yes")
+    assert modify in nmcli.calls
+
+    refused = FakeNmcli(rejects=True)
+    _manager(refused).connect("Cafe", SECRET)
+    assert not any("modify" in call for call in refused.calls)
 
 
 def test_a_rejected_saved_password_stops_that_profile_but_keeps_it() -> None:
@@ -138,7 +166,7 @@ def test_a_passing_password_request_is_not_a_rejection() -> None:
             return subprocess.CompletedProcess(args, 0, f"wifi:{next(requests)}\n", "")
         return nmcli(args, timeout)
 
-    assert _manager(runner).connect("Cafe", SECRET) == "ok"
+    assert _manager(runner, nmcli).connect("Cafe", SECRET) == "ok"
 
 
 @pytest.mark.parametrize(("ssid", "kind"), [("Cafe", "wpa-psk"), ("New Standard", "sae")])
@@ -165,14 +193,27 @@ def test_the_old_profile_coming_back_does_not_make_a_wrong_password_right() -> N
             return subprocess.CompletedProcess(args, 0, "stale-id:802-11-wireless:activated\n", "")
         return nmcli(args, timeout)
 
-    assert _manager(reconnects_with_the_old_profile).connect("Cafe", SECRET) == "failed"
+    assert _manager(reconnects_with_the_old_profile, nmcli).connect("Cafe", SECRET) == "failed"
     assert set(nmcli.profiles) == {"old-id", "stale-id"}
+
+
+def test_nmcli_keeps_waiting_for_an_answer_until_it_is_ended(monkeypatch) -> None:
+    real = subprocess.Popen
+    # Stands in for nmcli at its password question: it reads, and nothing is written.
+    waiting = ["/bin/sh", "-c", "read answer; exit 4"]
+    monkeypatch.setattr(subprocess, "Popen", lambda _args, **kwargs: real(waiting, **kwargs))
+    activation = _NmcliActivation("some-id")
+    time.sleep(0.2)
+    assert activation.error() is None
+    assert activation._process.poll() is None
+    activation.stop()
+    assert activation._process.poll() is not None
 
 
 def test_saved_network_reconnects_without_a_password() -> None:
     nmcli = FakeNmcli()
     assert _manager(nmcli).connect("Home") == "ok"
-    assert ("-w", "0", "connection", "up", "uuid", "old-id") in nmcli.calls
+    assert ("activate", "old-id") in nmcli.calls
 
 
 def test_a_timeout_never_repeats_the_password() -> None:
