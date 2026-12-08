@@ -23,6 +23,7 @@ import contextlib
 import csv
 import logging
 import os
+import re
 import shutil
 import string
 import threading
@@ -424,6 +425,19 @@ class PublicFact:
 
 
 _PUNCTUATION_CHARS = string.punctuation + "।?¿!.,;:—–/\\()[]{}<>\"'`~@#$%^&*+=| "
+
+
+# The office is asked for in many ways (VC, ভি.সি., ভাইস চান্সেলর, উপাচার্য) that share no
+# word with each other, so word overlap alone misses the stored fact.
+_VICE_CHANCELLOR_PATTERN = re.compile(
+    r"(?<![\w\u0980-\u09ff])"
+    r"(?:v\.?\s?c\.?(?![a-z])|vice[\s-]*chancellor|ভি\.?\s?সি|ভাইস[\s-]*চ(?:্যা|া)ন্সেল|উপাচার্য)",
+    re.IGNORECASE,
+)
+
+
+def _mentions_vice_chancellor(text: str) -> bool:
+    return bool(_VICE_CHANCELLOR_PATTERN.search(text or ""))
 
 
 def _tokenize(text: str, filter_stop_words: bool = False) -> set[str]:
@@ -1309,7 +1323,8 @@ class KnowledgeService:
             List of formatted fact strings. Empty if no query or no matches found.
         """
         query_tokens = _tokenize(query, filter_stop_words=True)
-        if not query_tokens:
+        asks_vice_chancellor = _mentions_vice_chancellor(query)
+        if not query_tokens and not asks_vice_chancellor:
             return []
 
         scored_matches: list[tuple[int, PublicFact]] = []
@@ -1336,6 +1351,12 @@ class KnowledgeService:
                 | _tokenize(fact.answer_bn, filter_stop_words=True)
             )
             overlap = len(query_tokens & fact_tokens)
+            if asks_vice_chancellor:
+                # Facts about the office outrank facts that only share filler words.
+                if _mentions_vice_chancellor(f"{fact.question_en} {fact.question_bn}"):
+                    overlap += 100
+                elif _mentions_vice_chancellor(f"{fact.answer_en} {fact.answer_bn}"):
+                    overlap += 50
             if overlap > 0:
                 scored_matches.append((overlap, fact))
 
@@ -1686,6 +1707,9 @@ class KnowledgeService:
                 "টাকা",
             )
         )
+        # "আমাকে ভিসির নাম বলো" asks for the VC's name, not the speaker's.
+        if _mentions_vice_chancellor(query_text):
+            return None
         if has_third_party_entity and not is_named:
             return None
 

@@ -165,6 +165,7 @@ def build_kbcon_system_instruction(
             "UNIVERSITY GUIDELINES:\n"
             "    - Campus Inquiries: Base answers about university facilities, academic programs, departments, admissions, and labs on verified local knowledge.\n"
             "    - Strict non-cross-contamination: Never serve hospital or clinical emergency facts in university mode.\n"
+            "    - Office holders: Never name the Vice-Chancellor or anyone else holding a post at this institution from your own general knowledge or from an earlier reply. Use only a name written in the provided facts; if none is there, say you do not have that information verified yet.\n"
             "    - Campus-specific info gap: If academic or campus facts are missing from the provided context, politely direct the user to the information desk or admissions office. If asked for exact employee/faculty count and it is not verified in facts, state: 'Exact employee count not publicly disclosed in the verified sources.' (in Bangla: 'যাচাইকৃত তথ্যে সঠিক কর্মী সংখ্যা জনসমক্ষে প্রকাশ করা হয়নি।'). Never use this disclaimer for general world questions.\n"
             f"    - {recommendation_rule}"
         )
