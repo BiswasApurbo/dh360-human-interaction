@@ -1346,7 +1346,15 @@ _BRAND_LATIN_ONLY = re.compile(_BRAND_LATIN)
 _SHORT_FORMS = (
     (r"মোঃ|মো[:.]|(?:Md|Mohd)(?![A-Za-z])\.?", "মোহাম্মদ", "Mohammad"),
     (r"ডাঃ|ডা[:.]", "ডাক্তার", "Doctor"),
-    (r"ডঃ|ড[:.]|Dr\.", "ডক্টর", "Doctor"),
+    (r"Dr\.", "ডাক্তার", "Doctor"),
+    # A lone "D." is a doctorate only before a name: not in "A. D. Roy", "D. K." or "vitamin D."
+    (
+        r"(?<!\b[A-Z]\. )(?<!(?i:vitamin) )(?<!(?i:grade) )(?<!(?i:block) )(?<!ভিটামিন )"
+        r"D\.(?=[ \t]*(?:[A-Z][a-z]|[\u0980-\u09ff]))",
+        "ডক্টর",
+        "Doctor",
+    ),
+    (r"ডঃ|ড[:.]", "ডক্টর", "Doctor"),
     (r"Prof\.", "প্রফেসর", "Professor"),
     (r"Engr\.", "ইঞ্জিনিয়ার", "Engineer"),
     (r"Brig\.", "ব্রিগেডিয়ার", "Brigadier"),

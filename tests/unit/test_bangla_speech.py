@@ -130,7 +130,9 @@ def test_app_introductions_and_instructions_use_the_correct_bengali_name() -> No
         ("মো. ফখরুল এবং মো: হামিদ", "মোহাম্মদ ফখরুল এবং মোহাম্মদ হামিদ"),
         ("Md. Aminul, Md Sakib ও Md.Fakrul", "মোহাম্মদ Aminul, মোহাম্মদ Sakib ও মোহাম্মদ Fakrul"),
         ("অধ্যাপক ড. দীপ নন্দী ও ডা. হাসান", "অধ্যাপক ডক্টর দীপ নন্দী ও ডাক্তার হাসান"),
-        ("Prof. Dr. J.M.A. Hannan", "প্রফেসর ডক্টর J.M.A. Hannan"),
+        ("Prof. Dr. J.M.A. Hannan", "প্রফেসর ডাক্তার J.M.A. Hannan"),
+        ("আপনার নাম D. Engr. Mohon।", "আপনার নাম ডক্টর ইঞ্জিনিয়ার Mohon।"),
+        ("Prof. D. Engr. Ibnat", "প্রফেসর ডক্টর ইঞ্জিনিয়ার Ibnat"),
     ],
 )
 def test_short_titles_are_spoken_in_full_in_bangla(written: str, spoken: str) -> None:
@@ -147,3 +149,16 @@ def test_short_titles_are_spoken_in_full_in_english() -> None:
 @pytest.mark.parametrize("text", ["তিনি থাকেন গার্ডেন রোড. পরে আসুন।", "MD and Mdx stay.", "dr.com"])
 def test_lookalikes_of_short_titles_are_left_alone(text: str) -> None:
     assert prepare_english_speech(text) == text
+
+
+def test_a_lone_d_before_a_name_is_doctor_in_english() -> None:
+    assert prepare_english_speech("Hello D. Engr. Mohon.") == "Hello Doctor Engineer Mohon."
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["A. D. Roy", "A.D. Roy", "D. K. Sen", "Vitamin D. It helps.", "ভিটামিন D. এটি", "Plan D."],
+)
+def test_a_d_that_is_not_a_title_is_left_alone(text: str) -> None:
+    assert "Doctor" not in prepare_english_speech(text)
+    assert "ডক্টর" not in prepare_bangla_speech(text)
