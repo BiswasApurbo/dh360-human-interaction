@@ -28,16 +28,17 @@ function element() {
 }
 const all = (node) => [node, ...node.children.flatMap(all)];
 
-const label = element();
 const body = element();
 const windowListeners = {};
 let timers = [];
 let connected = false;
+let attempt = 0;
+let result = null;
 const posted = [];
 const context = {
   document: {
     head: element(), body, createElement: element,
-    querySelector: () => label, addEventListener() {},
+    addEventListener() {},
   },
   window: { addEventListener: (type, fn) => (windowListeners[type] ||= []).push(fn) },
   setTimeout: (fn, ms) => { timers.push({ fn, ms, id: timers.length + 1 }); return timers.length; },
@@ -46,7 +47,14 @@ const context = {
     if (options) posted.push({ url, ...JSON.parse(options.body), header: options.headers["X-Kiosk"] });
     const data = url.endsWith("/networks")
       ? { networks: [{ ssid: "Venue", signal: 80, secured: true, supported: true, saved: false, active: false }] }
-      : url.endsWith("/connect") ? { result: "ok" } : { connected, ssid: connected ? "Venue" : null };
+      : { connected, ssid: connected ? "Venue" : null, attempt, result };
+    if (url.endsWith("/connect")) {
+      // The browser drops the open request when the network changes under it.
+      attempt += 1;
+      result = "ok";
+      connected = true;
+      throw new TypeError("net::ERR_NETWORK_CHANGED");
+    }
     return { ok: true, json: async () => data };
   },
 };
@@ -91,9 +99,11 @@ async function touch(...touches) {
   await touch(["shift", 60]);
   await touch(["char:A", 60]);
   await touch(["erase", 60]);
-  connected = true;
   await touch(["connect", 60]);
+  await run(1500);
   await flush();
+  assert(all(overlay()).some((n) => n.textContent === "সংযুক্ত হয়েছে"),
+    "a cut-off request must not be reported as a failure");
   assert.deepStrictEqual(posted, [
     { url: "/kiosk/wifi/connect", ssid: "Venue", password: "welcome1", header: "1" },
   ]);
@@ -112,13 +122,20 @@ async function touch(...touches) {
   connected = true;
   await run(10000);
 
-  label.listeners.pointerdown({ pointerId: 99 });
+  const corner = body.children[1];
+  corner.listeners.pointerdown({ pointerId: 99 });
   fire("pointerup", { pointerId: 99 });
+  await run(300);
   await run(3000);
   assert(!overlay().classList.contains("open"), "a short tap does not open it");
-  label.listeners.pointerdown({ pointerId: 100 });
+
+  // The panel loses the finger for an instant while it is held: still one long press.
+  corner.listeners.pointerdown({ pointerId: 100 });
+  fire("pointercancel", { pointerId: 100 });
+  corner.listeners.pointerdown({ pointerId: 101 });
+  await run(300);
   await run(3000);
-  assert(overlay().classList.contains("open"), "holding the label opens it");
+  assert(overlay().classList.contains("open"), "holding the corner opens it");
 
   // A robot that is already online never sees the setup at start-up.
   const before = body.children.length;

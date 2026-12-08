@@ -87,8 +87,8 @@ def wifi_networks(manager: WifiManager = Depends(get_wifi_manager)) -> dict[str,
 @router.post("/wifi/connect", dependencies=_screen_only)
 def wifi_connect(
     payload: WifiConnectRequest, manager: WifiManager = Depends(get_wifi_manager)
-) -> dict[str, str]:
-    try:
-        return {"result": manager.connect(payload.ssid, payload.password)}
-    except WifiUnavailableError:
-        raise HTTPException(status_code=503, detail="Wi-Fi is not available") from None
+) -> dict[str, object]:
+    attempt = manager.start_connect(payload.ssid, payload.password)
+    if attempt is None:
+        return {"result": "busy"}
+    return {"result": "started", "attempt": attempt}

@@ -11,6 +11,10 @@
   const GATE_POLL_MS = 3000;
   const OFFLINE_POLLS_BEFORE_OPENING = 3;
   const HOLD_TO_OPEN_MS = 3000;
+  // The panel may drop a held finger for an instant: wait before giving the hold up.
+  const HOLD_GRACE_MS = 300;
+  const RESULT_CHECK_MS = 1500;
+  const RESULT_CHECKS = 60;
   const IDLE_CLOSE_MS = 120000;
   // The touch panel adds false contacts next to a real finger: overlapping contacts
   // are one tap, and the one that stayed down longest is the finger.
@@ -43,6 +47,7 @@
       failed: "সংযোগ করা যায়নি",
       short: "পাসওয়ার্ডে অন্তত ৮টি অক্ষর লাগে",
       hide: "লুকান",
+      holding: "ওয়াই-ফাই খুলতে ধরে রাখুন...",
       joining: "সংরক্ষিত ওয়াই-ফাইতে যুক্ত হওয়ার চেষ্টা করা হচ্ছে...",
       show: "দেখান",
     },
@@ -71,6 +76,7 @@
       failed: "Could not connect",
       short: "A password has at least 8 characters",
       hide: "Hide",
+      holding: "Keep holding for Wi-Fi...",
       joining: "Trying to join a saved Wi-Fi...",
       show: "Show",
     },
@@ -109,7 +115,9 @@
       justify-content: center; background: #1a2740; border-radius: 8px; font-size: 25px; }
     #wifi .w-wide { max-width: 150px; font-size: 18px; background: #24365a; }
     #wifi .w-space { max-width: 420px; }
-    .connection-status { padding: 8px 4px; }
+    #wifi-hold { position: fixed; right: 0; bottom: 0; width: 240px; height: 96px; z-index: 150;
+      touch-action: none; }
+    #wifi-hold.held { background: rgba(56, 189, 248, 0.22); border-top-left-radius: 24px; }
   `;
 
   let root = null;
@@ -275,13 +283,7 @@
     }
     working = true;
     draw();
-    let result = "failed";
-    try {
-      result = (await request("/kiosk/wifi/connect", { ssid: chosen.ssid, password })).result;
-      status = await request("/kiosk/wifi");
-    } catch (error) {
-      result = "failed";
-    }
+    const result = await attemptConnect(chosen.ssid, password);
     working = false;
     if (result === "not_permitted") canSkip = true;
     note = words()[result] || words().failed;
@@ -292,6 +294,31 @@
       offlinePolls = 0;
       setTimeout(close, 2500);
     }
+  }
+
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // The browser cuts off open requests when the network changes, so the join runs on
+  // the robot and its outcome is read afterwards, ignoring requests that were cut off.
+  async function attemptConnect(ssid, secret) {
+    let before = status.attempt || 0;
+    try {
+      before = (await request("/kiosk/wifi")).attempt || 0;
+      const reply = await request("/kiosk/wifi/connect", { ssid, password: secret });
+      if (reply.result === "busy") return "busy";
+    } catch (error) {
+      if (error.status) return "failed";
+    }
+    for (let check = 0; check < RESULT_CHECKS; check += 1) {
+      await pause(RESULT_CHECK_MS);
+      try {
+        status = await request("/kiosk/wifi");
+      } catch (error) {
+        continue;
+      }
+      if (status.attempt > before && status.result) return status.result;
+    }
+    return status.connected && status.ssid === ssid ? "ok" : "failed";
   }
 
   function act(action) {
@@ -437,6 +464,42 @@
     watchGate();
   }
 
+  // A large corner area over the connection label, held for a few seconds.
+  function setUpHold() {
+    const corner = el("div");
+    corner.id = "wifi-hold";
+    document.body.append(corner);
+    const fingers = new Set();
+    let holdTimer = null;
+    let graceTimer = null;
+
+    const stop = () => {
+      clearTimeout(holdTimer);
+      clearTimeout(graceTimer);
+      holdTimer = graceTimer = null;
+      fingers.clear();
+      corner.classList.remove("held");
+    };
+
+    corner.addEventListener("pointerdown", (event) => {
+      fingers.add(event.pointerId);
+      clearTimeout(graceTimer);
+      if (holdTimer) return;
+      corner.classList.add("held");
+      if (typeof showToast === "function") showToast(words().holding);
+      holdTimer = setTimeout(() => {
+        stop();
+        open();
+      }, HOLD_TO_OPEN_MS);
+    });
+    const release = (event) => {
+      if (!fingers.delete(event.pointerId) || fingers.size) return;
+      graceTimer = setTimeout(stop, HOLD_GRACE_MS);
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+  }
+
   function setUp() {
     const style = el("style", "", CSS);
     document.head.append(style);
@@ -447,21 +510,7 @@
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
 
-    const label = document.querySelector(".connection-status");
-    let holdTimer = null;
-    let holder = null;
-    label.addEventListener("pointerdown", (event) => {
-      if (holder !== null) return;
-      holder = event.pointerId;
-      holdTimer = setTimeout(open, HOLD_TO_OPEN_MS);
-    });
-    const release = (event) => {
-      if (event.pointerId !== holder) return;
-      holder = null;
-      clearTimeout(holdTimer);
-    };
-    window.addEventListener("pointerup", release);
-    window.addEventListener("pointercancel", release);
+    setUpHold();
     // A long press must not open the browser's own menu.
     document.addEventListener("contextmenu", (event) => event.preventDefault());
 
