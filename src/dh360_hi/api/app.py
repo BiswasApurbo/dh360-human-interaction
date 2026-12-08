@@ -27,6 +27,7 @@ from dh360_hi.api.routers.knowledge import router as knowledge_router
 from dh360_hi.api.routers.persons import router as persons_router
 from dh360_hi.api.routers.sessions import router as sessions_router
 from dh360_hi.api.routers.settings import router as settings_router
+from dh360_hi.api.routers.wifi import router as wifi_router
 from dh360_hi.api.security import OperatorSecurityError
 from dh360_hi.application.factory import create_interaction_service
 from dh360_hi.application.loader import load_config
@@ -311,4 +312,5 @@ def create_app(
     app.include_router(settings_router)
     app.include_router(admin_router)
     app.include_router(kiosk_router)
+    app.include_router(wifi_router)
     return app

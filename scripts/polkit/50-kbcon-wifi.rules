@@ -1,0 +1,13 @@
+// Lets the robot's backend change Wi-Fi from the touchscreen. The backend runs as a
+// service without a login session, which NetworkManager would otherwise refuse.
+// Install: sudo install -m 644 scripts/polkit/50-kbcon-wifi.rules /etc/polkit-1/rules.d/
+polkit.addRule(function (action, subject) {
+  var allowed = [
+    "org.freedesktop.NetworkManager.network-control",
+    "org.freedesktop.NetworkManager.settings.modify.system",
+    "org.freedesktop.NetworkManager.wifi.scan"
+  ];
+  if (subject.user === "eliva" && allowed.indexOf(action.id) !== -1) {
+    return polkit.Result.YES;
+  }
+});
