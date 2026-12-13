@@ -140,6 +140,11 @@ class DialogueCoordinator:
         self._auth_controller = authorization_controller
         self._llm_provider = llm_provider
         self._stt_provider = stt_provider
+        # True while "thinking" is shown for a sentence that may still be continued.
+        self._thinking_early = False
+        recogniser: Any = stt_provider
+        if hasattr(recogniser, "on_sentence_end"):
+            recogniser.on_sentence_end = self._on_sentence_end
         self._tts_provider = tts_provider
         self._default_language: SupportedLanguage = default_language
         self._grace_period_seconds = grace_period_seconds
@@ -482,12 +487,33 @@ class DialogueCoordinator:
 
     def _on_speech_progress(self, _partial_text: str) -> None:
         """New words arrived: the user is speaking, so restart the inactivity countdown."""
+        self._resume_listening_display()
         with self._state_lock:
             waiting_for_speech = (
                 self._is_active_voice_session and self._current_state == "listening"
             )
         if waiting_for_speech:
             self._arm_inactivity_timer()
+
+    def _on_sentence_end(self) -> None:
+        """Show "thinking" as soon as a sentence ends, while still listening for more.
+
+        The question is only taken after a longer quiet, so that someone who pauses
+        between sentences is not cut off.
+        """
+        with self._state_lock:
+            if not self._is_active_voice_session or self._current_state != "listening":
+                return
+            self._thinking_early = True
+            self._set_state("thinking")
+
+    def _resume_listening_display(self) -> None:
+        with self._state_lock:
+            if not self._thinking_early:
+                return
+            self._thinking_early = False
+            if self._current_state == "thinking":
+                self._set_state("listening")
 
     def _start_active_session_worker(self) -> None:
         """Ensure active voice conversation loop is running in background."""
@@ -553,6 +579,9 @@ class DialogueCoordinator:
                     logger.debug("DialogueCoordinator: voice session listen error: %s", exc)
                     time.sleep(0.2)
                     continue
+                finally:
+                    # Whatever was heard is handled from the listening state.
+                    self._resume_listening_display()
 
             with self._state_lock:
                 if (

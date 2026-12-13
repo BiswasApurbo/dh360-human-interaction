@@ -161,3 +161,30 @@ def test_the_speech_client_is_created_once(monkeypatch) -> None:
     )
     assert adapter._init_google_client(None, None) is adapter._init_google_client(None, None)
     assert len(created) == 1
+
+
+def test_thinking_shows_at_the_end_of_a_sentence_and_goes_back_if_speech_continues() -> None:
+    class Ears:
+        on_sentence_end = None
+
+    ears = Ears()
+    coordinator = DialogueCoordinator(
+        event_bus=EventBus(),
+        knowledge_service=MagicMock(),
+        stt_provider=ears,  # type: ignore[arg-type]
+    )
+    coordinator._is_active_voice_session = True
+    coordinator._set_state("listening")
+
+    ears.on_sentence_end()
+    assert coordinator.current_state == "thinking"
+    coordinator._on_speech_progress("and another thing")
+    assert coordinator.current_state == "listening"
+    coordinator.close()
+
+
+def test_a_sentence_end_outside_a_conversation_changes_nothing() -> None:
+    coordinator = _coordinator(None, None)
+    coordinator._on_sentence_end()
+    assert coordinator.current_state != "thinking"
+    coordinator.close()

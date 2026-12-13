@@ -88,6 +88,7 @@ def no_speech_timeout_seconds() -> float:
 # Callbacks
 # -----------------------
 _live_callback: Callable[[str], None] | None = None
+_sentence_end_callback: Callable[[], None] | None = None
 
 # -----------------------
 # Thread control
@@ -313,7 +314,10 @@ def ws_receiver(
                     _live_callback(clean_text)
 
             # True only while the endpoint is the last thing heard
+            ended_before = endpoint_reached
             endpoint_reached = text.rstrip().endswith("<end>")
+            if endpoint_reached and not ended_before and latest_text and _sentence_end_callback:
+                _sentence_end_callback()
 
             if msg.get("finished", False):
                 result_container["text"] = latest_text
@@ -417,7 +421,9 @@ def get_stt_hold():
     return not _hold_event.is_set()
 
 
-def listen_once(live_callback=None, audio_queue=None, api_key: str | None = None) -> str:
+def listen_once(
+    live_callback=None, audio_queue=None, api_key: str | None = None, on_sentence_end=None
+) -> str:
     """
     Connects to Soniox, listens for one utterance, and returns the final text.
     Blocks until the utterance is complete or cleanly times out on silence.
@@ -427,8 +433,9 @@ def listen_once(live_callback=None, audio_queue=None, api_key: str | None = None
     _dispatch_event.clear()
     if not _hold_event.is_set() and not _hold_event.wait(timeout=0.5):
         return ""
-    global _live_callback
+    global _live_callback, _sentence_end_callback
     _live_callback = live_callback
+    _sentence_end_callback = on_sentence_end
 
     alsa = get_wordforum_usb_index()
     device_index = alsa_card_to_sounddevice_index(alsa) if alsa is not None else None

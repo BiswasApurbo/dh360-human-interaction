@@ -1070,6 +1070,8 @@ class ElivaSonioxAdapter(STTProvider):
         self._release_fn = release_fn
         self._is_held_fn = is_held_fn
         self._shared_capture = shared_capture
+        # Called when the recogniser first marks a sentence as finished.
+        self.on_sentence_end: Callable[[], None] | None = None
         self._is_held: bool = False
         self._lock = threading.Lock()
         self._stt_module: Any | None = None
@@ -1247,6 +1249,7 @@ class ElivaSonioxAdapter(STTProvider):
                         live_callback=on_partial_text,
                         audio_queue=audio_queue,
                         api_key=api_key,
+                        on_sentence_end=self.on_sentence_end,
                     )
                 finally:
                     self._shared_capture.end_active_session()
@@ -1254,6 +1257,7 @@ class ElivaSonioxAdapter(STTProvider):
                 transcription = soniox.listen_once(
                     live_callback=on_partial_text,
                     api_key=api_key,
+                    on_sentence_end=self.on_sentence_end,
                 )
 
             clean_transcription = (transcription or "").replace("<end>", "").strip()
