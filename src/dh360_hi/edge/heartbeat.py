@@ -16,6 +16,8 @@ from typing import Any
 
 import httpx
 
+from dh360_hi.edge.remote_restart import handle_command
+
 logger = logging.getLogger(__name__)
 
 
@@ -141,6 +143,7 @@ class EdgeHeartbeatClient:
         overall_success = False
         latest_data: dict[str, Any] | None = None
         rejections: list[str] = []
+        commands: list[object] = []
 
         for base_url in self.central_urls:
             url = f"{base_url}/api/robot/heartbeat"
@@ -155,6 +158,8 @@ class EdgeHeartbeatClient:
                     overall_success = True
                     try:
                         data = resp.json()
+                        if isinstance(data, dict) and data.get("command"):
+                            commands.append(data["command"])
                         if latest_data is None and isinstance(data, dict):
                             latest_data = data
                     except Exception:
@@ -217,6 +222,8 @@ class EdgeHeartbeatClient:
                 if isinstance(latest_data, dict)
                 else "unknown",
             )
+            for command in commands:
+                await asyncio.to_thread(handle_command, command)
             return True
 
         if not self._was_offline:

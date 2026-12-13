@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { hashToken, getMemoryDevices } from "@/lib/device/provisioning";
+import { takeRobotCommand } from "@/lib/device/robot-commands";
 import { getAdminFirestore, hasServerAdminCredentials } from "@/lib/server-admin";
 
 export async function POST(request: Request) {
@@ -174,10 +175,14 @@ export async function POST(request: Request) {
     const authoritativeCategory =
       currentData.category || (currentData.mode === "healthcare" ? "healthcare" : "institution");
 
+    // A failure here must not stop the configuration from reaching the robot.
+    const command = await takeRobotCommand(adminDb, robotRef.id, deviceId, bearerToken).catch(() => null);
+
     // Return the latest robot configuration for edge state synchronization
     return NextResponse.json({
       success: true,
       timestamp: now,
+      command,
       robotId,
       name: "কেবিকন",
       tenant: authoritativeTenantName,

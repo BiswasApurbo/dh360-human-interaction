@@ -178,6 +178,15 @@
     "institutionSaveFailed": "Failed to update institution settings"
   },
   "Robots": {
+    "restartSoftware": "Restart software",
+    "rebootRobot": "Restart Raspberry Pi",
+    "confirmRestart": "Restart the robot's software and screen? It will be unavailable for about half a minute.",
+    "confirmReboot": "Restart the whole Raspberry Pi? It will be unavailable for a few minutes.",
+    "restartSent": "Sent. The robot picks it up within about 20 seconds.",
+    "restartAccepted": "The robot received it and is restarting.",
+    "restartNotCollected": "The robot has not picked it up. Check its power and internet.",
+    "restartOffline": "The robot is offline, so it cannot be restarted from here. Switch its power off and on.",
+    "restartFailed": "Could not send the restart request.",
     "title": "Robots",
     "subtitle": "Create, assign and monitor robots",
     "mySubtitle": "Robots assigned to you",

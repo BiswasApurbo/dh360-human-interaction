@@ -13,6 +13,7 @@ import { useNow } from "@/hooks/use-now";
 import { effectiveStatus } from "@/lib/robot-status";
 import { useRobots } from "./use-robots";
 import { RobotConfigForm } from "./robot-config-form";
+import { RestartButtons } from "./restart-buttons";
 import { DeviceRegistry } from "./device-registry";
 import { DeleteRobotModal } from "./delete-robot-modal";
 
@@ -260,6 +261,8 @@ export function RobotDetail({ robotId }: { robotId: string }) {
           )}
         </div>
       </div>
+
+      {canReconnect && <RestartButtons robotId={robot.id} />}
 
       {reconnectResult && (
         <p
