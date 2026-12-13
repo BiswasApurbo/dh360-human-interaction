@@ -199,7 +199,7 @@ export function TelemetryContent({ locale }: { locale: string }) {
         </div>
 
         <div className="overflow-x-auto rounded-2xl border border-sky-200 bg-white/80">
-          <table className="w-full min-w-[720px] text-left text-sm">
+          <table className="phone-cards w-full min-w-[720px] text-left text-sm">
             <thead className="bg-sky-100 text-sky-900">
               <tr>
                 <th className="px-4 py-3 font-semibold">{t("robot")}</th>
@@ -230,13 +230,13 @@ export function TelemetryContent({ locale }: { locale: string }) {
                     r.id === selectedId ? "bg-sky-100/70" : ""
                   }`}
                 >
-                  <td className="min-w-56 px-4 py-3">
+                  <td data-label={t("robot")} className="min-w-56 px-4 py-3">
                     <span className="font-mono text-xs font-semibold whitespace-nowrap text-sky-900">
                       {r.id}
                     </span>{" "}
                     <span className="text-sky-800">{r.name}</span>
                   </td>
-                  <td className="px-4 py-3">
+                  <td data-label={t("status")} className="px-4 py-3">
                     <span
                       className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyle[r.status]}`}
                     >
@@ -245,14 +245,14 @@ export function TelemetryContent({ locale }: { locale: string }) {
                   </td>
                   {r.hasData ? (
                     <>
-                      <td className="px-4 py-3 text-sky-900">{r.battery}%</td>
-                      <td className="px-4 py-3 text-sky-900">
+                      <td data-label={t("battery")} className="px-4 py-3 text-sky-900">{r.battery}%</td>
+                      <td data-label={t("temperature")} className="px-4 py-3 text-sky-900">
                         {r.temperature}°C
                       </td>
-                      <td className="px-4 py-3 text-sky-800">
+                      <td data-label={t("activity")} className="px-4 py-3 text-sky-800">
                         {t(`act_${r.activity}`)}
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-label={t("errorCode")} className="px-4 py-3">
                         {r.errorCode ? (
                           <span className="font-mono text-xs font-semibold text-red-700">
                             {r.errorCode}
@@ -267,7 +267,7 @@ export function TelemetryContent({ locale }: { locale: string }) {
                       {t("noData")}
                     </td>
                   )}
-                  <td className="px-4 py-3 text-sky-800">{ago(r.seen)}</td>
+                  <td data-label={t("lastComm")} className="px-4 py-3 text-sky-800">{ago(r.seen)}</td>
                 </tr>
               ))}
             </tbody>

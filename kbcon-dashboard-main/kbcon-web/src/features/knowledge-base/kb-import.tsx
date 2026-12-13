@@ -222,7 +222,7 @@ export function KbImport({ kbId }: { kbId: string }) {
             {t("previewTitle")}
           </h3>
           <div className="overflow-x-auto rounded-xl border border-sky-200 bg-white">
-            <table className="w-full min-w-[480px] text-left text-xs">
+            <table className="phone-cards w-full min-w-[480px] text-left text-xs">
               <thead className="bg-sky-100 text-sky-900">
                 <tr>
                   <th className="px-3 py-2">{t("question")}</th>
@@ -234,14 +234,14 @@ export function KbImport({ kbId }: { kbId: string }) {
               <tbody>
                 {parsed.rows.slice(0, 8).map((r, i) => (
                   <tr key={i} className="border-t border-sky-100">
-                    <td className="max-w-[200px] truncate px-3 py-2">
+                    <td data-label={t("question")} data-long className="max-w-[200px] truncate px-3 py-2">
                       {r.question}
                     </td>
-                    <td className="max-w-[240px] truncate px-3 py-2">
+                    <td data-label={t("answer")} data-long className="max-w-[240px] truncate px-3 py-2">
                       {r.answer}
                     </td>
-                    <td className="px-3 py-2">{r.language}</td>
-                    <td className="px-3 py-2">{r.category}</td>
+                    <td data-label={t("language")} className="px-3 py-2">{r.language}</td>
+                    <td data-label={t("category")} className="px-3 py-2">{r.category}</td>
                   </tr>
                 ))}
               </tbody>

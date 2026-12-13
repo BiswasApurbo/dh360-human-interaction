@@ -94,7 +94,7 @@ export function PeopleTable({
 
       {/* Table */}
       <div className="rounded-2xl border border-sky-100 bg-white/80 shadow-sm overflow-hidden">
-        <Table>
+        <Table className="phone-cards">
           <TableHeader className="bg-sky-50/50">
             <TableRow>
               <TableHead className="w-[280px] font-semibold text-slate-700">
@@ -148,7 +148,7 @@ export function PeopleTable({
             ) : (
               filteredPeople.map((person) => (
                 <TableRow key={person.person_id} className="hover:bg-sky-50/30">
-                  <TableCell className="min-w-52 font-medium whitespace-normal">
+                  <TableCell data-title className="min-w-52 font-medium whitespace-normal">
                     <div className="flex items-center gap-2.5">
                       <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sky-700 font-semibold text-xs">
                         {person.display_name.charAt(0).toUpperCase()}
@@ -165,7 +165,7 @@ export function PeopleTable({
                       </div>
                     </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label={t("status")}>
                     <Badge
                       variant="outline"
                       className={
@@ -177,7 +177,7 @@ export function PeopleTable({
                       {person.status}
                     </Badge>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label={t("consentStatus")}>
                     <Badge
                       variant="outline"
                       className={
@@ -190,10 +190,10 @@ export function PeopleTable({
                       {person.consent_status}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-xs text-slate-500">
+                  <TableCell data-label="Created" className="text-xs text-slate-500">
                     {person.created_at ? person.created_at.split("T")[0] : "—"}
                   </TableCell>
-                  <TableCell className="text-right">
+                  <TableCell data-label="" className="text-right">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="ghost" size="icon" className="size-8">

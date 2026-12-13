@@ -255,7 +255,7 @@ export function RobotsPageContent() {
       )}
 
       <div className="overflow-x-auto rounded-2xl border border-sky-200 bg-white/80 shadow-sm">
-        <table className="w-full min-w-[640px] text-left text-sm">
+        <table className="phone-cards w-full min-w-[640px] text-left text-sm">
           <thead className="bg-sky-100 text-sky-900">
             <tr>
               <th className="whitespace-nowrap px-2 py-3 font-semibold">{t("robotId")}</th>
@@ -305,7 +305,7 @@ export function RobotsPageContent() {
                 animate={{ opacity: 1 }}
                 className="border-t border-sky-100"
               >
-                <td className="whitespace-nowrap px-2 py-3 font-mono text-xs font-semibold text-sky-900">
+                <td data-label={t("robotId")} className="whitespace-nowrap px-2 py-3 font-mono text-xs font-semibold text-sky-900">
                   <Link
                     href={`/robots/${r.id}`}
                     className="text-sky-700 underline-offset-2 hover:underline"
@@ -313,10 +313,10 @@ export function RobotsPageContent() {
                     {r.id}
                   </Link>
                 </td>
-                <td className="px-2 py-3 font-medium text-sky-900">
+                <td data-label={t("name")} className="px-2 py-3 font-medium text-sky-900">
                   <div className="min-w-32 max-w-64 wrap-anywhere">{r.name}</div>
                 </td>
-                <td className="px-2 py-3">
+                <td data-label="Category" className="px-2 py-3">
                   <span
                     className={`inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                       r.category === "institution"
@@ -327,10 +327,10 @@ export function RobotsPageContent() {
                     {r.category === "institution" ? "Institution" : "Healthcare"}
                   </span>
                 </td>
-                <td className="whitespace-nowrap px-2 py-3 text-xs font-medium text-sky-900">
+                <td data-label={t("language")} className="whitespace-nowrap px-2 py-3 text-xs font-medium text-sky-900">
                   {r.language === "en" ? t("langEnFull") : t("langBnFull")}
                 </td>
-                <td className="px-2 py-3">
+                <td data-label={t("status")} className="px-2 py-3">
                   <div className="flex flex-col gap-1 items-start">
                     <span
                       className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyle[effectiveStatus(r, now)]}`}
@@ -352,7 +352,7 @@ export function RobotsPageContent() {
                     )}
                   </div>
                 </td>
-                <td className="px-2 py-3 text-xs font-medium text-sky-900">
+                <td data-label={isSuper ? t("assignedTo") : "Knowledge Mode"} className="px-2 py-3 text-xs font-medium text-sky-900">
                   <div className="min-w-28 max-w-52 wrap-anywhere">
                     {isSuper
                       ? r.assignedAdminId
@@ -365,10 +365,10 @@ export function RobotsPageContent() {
                         : "Default (None)"}
                   </div>
                 </td>
-                <td className="px-2 py-3 font-mono text-[11px] text-sky-800">
+                <td data-label={t("firmware")} className="px-2 py-3 font-mono text-[11px] text-sky-800">
                   <div className="min-w-20 max-w-32 wrap-anywhere">{r.firmwareVersion ?? "—"}</div>
                 </td>
-                <td className="bg-white px-2 py-3 text-right md:sticky md:right-0 md:border-l md:border-sky-100">
+                <td data-label="" className="bg-white px-2 py-3 text-right md:sticky md:right-0 md:border-l md:border-sky-100">
                   {/* Icons keep the column narrow; labels appear when there is room. */}
                   <div className="flex items-center justify-end gap-1.5">
                     {(isSuper || (user && r.assignedAdminId === user.uid)) && (

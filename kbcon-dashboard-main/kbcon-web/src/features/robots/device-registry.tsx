@@ -202,7 +202,7 @@ export function DeviceRegistry({
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-sky-100 bg-white">
-          <table className="w-full text-left text-sm">
+          <table className="phone-cards w-full text-left text-sm">
             <thead className="bg-sky-50/70 text-xs font-bold text-sky-900 border-b border-sky-100">
               <tr>
                 <th className="py-3 px-4">Device Identity</th>
@@ -219,7 +219,7 @@ export function DeviceRegistry({
 
                 return (
                   <tr key={dev.deviceId} className="hover:bg-sky-50/40">
-                    <td className="py-3 px-4">
+                    <td data-label="Device Identity" className="py-3 px-4">
                       <div className="font-semibold text-sky-950 font-mono text-xs">
                         {dev.deviceId}
                       </div>
@@ -227,10 +227,10 @@ export function DeviceRegistry({
                         {String(dev.deviceInfo?.hostname || dev.deviceInfo?.os || "Linux Pi 5")}
                       </div>
                     </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600">
+                    <td data-label="Ed25519 Fingerprint" className="py-3 px-4 font-mono text-xs text-slate-600">
                       {dev.fingerprint || "—"}
                     </td>
-                    <td className="py-3 px-4">
+                    <td data-label="Status & Connectivity" className="py-3 px-4">
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -252,7 +252,7 @@ export function DeviceRegistry({
                         </div>
                       )}
                     </td>
-                    <td className="py-3 px-4">
+                    <td data-label="Bound Robot & Tenant" className="py-3 px-4">
                       {isBound ? (
                         <div>
                           <div className="font-semibold text-sky-900">
@@ -271,7 +271,7 @@ export function DeviceRegistry({
                         </span>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-right">
+                    <td data-label="" className="py-3 px-4 text-right">
                       {isBound ? (
                         <button
                           type="button"

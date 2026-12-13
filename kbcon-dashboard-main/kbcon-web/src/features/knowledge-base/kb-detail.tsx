@@ -271,7 +271,7 @@ export function KbDetail({
         )}
 
         <div className="overflow-x-auto rounded-2xl border border-sky-200 bg-white/80">
-          <table className="w-full min-w-[640px] text-left text-sm">
+          <table className="phone-cards w-full min-w-[640px] text-left text-sm">
             <thead className="bg-sky-100 text-sky-900">
               <tr>
                 <th className="px-4 py-3 font-semibold">{t("question")}</th>
@@ -313,17 +313,17 @@ export function KbDetail({
               )}
               {filtered.slice(0, SHOW_LIMIT).map((i) => (
                 <tr key={i.id} className="border-t border-sky-100 align-top">
-                  <td className="max-w-[220px] px-4 py-3 font-medium text-sky-900">
+                  <td data-label={t("question")} data-long className="max-w-[220px] px-4 py-3 font-medium text-sky-900">
                     {i.question}
                   </td>
-                  <td className="max-w-[300px] px-4 py-3 text-sky-800">
+                  <td data-label={t("answer")} data-long className="max-w-[300px] px-4 py-3 text-sky-800">
                     {i.answer}
                   </td>
-                  <td className="px-4 py-3 text-sky-800">
+                  <td data-label={t("language")} className="px-4 py-3 text-sky-800">
                     {t(i.language === "bn" ? "langBn" : "langEn")}
                   </td>
-                  <td className="px-4 py-3 text-sky-800">{i.category}</td>
-                  <td className="px-4 py-3 text-right">
+                  <td data-label={t("category")} className="px-4 py-3 text-sky-800">{i.category}</td>
+                  <td data-label="" className="px-4 py-3 text-right">
                     <div className="inline-flex gap-1.5">
                       <button
                         type="button"
@@ -368,7 +368,7 @@ export function KbDetail({
           {t("historyTitle")}
         </h3>
         <div className="overflow-x-auto rounded-2xl border border-sky-200 bg-white/80">
-          <table className="w-full min-w-[520px] text-left text-sm">
+          <table className="phone-cards w-full min-w-[520px] text-left text-sm">
             <thead className="bg-sky-100 text-sky-900">
               <tr>
                 <th className="px-4 py-3 font-semibold">{t("file")}</th>
@@ -398,11 +398,11 @@ export function KbDetail({
               )}
               {history.map((h) => (
                 <tr key={h.id} className="border-t border-sky-100">
-                  <td className="px-4 py-3 text-sky-900">{h.fileName}</td>
-                  <td className="px-4 py-3 text-sky-800">{h.total}</td>
-                  <td className="px-4 py-3 text-emerald-700">{h.imported}</td>
-                  <td className="px-4 py-3 text-slate-600">{h.skipped}</td>
-                  <td className="px-4 py-3 text-sky-800">
+                  <td data-label={t("file")} className="px-4 py-3 text-sky-900">{h.fileName}</td>
+                  <td data-label={t("total")} className="px-4 py-3 text-sky-800">{h.total}</td>
+                  <td data-label={t("imported")} className="px-4 py-3 text-emerald-700">{h.imported}</td>
+                  <td data-label={t("skipped")} className="px-4 py-3 text-slate-600">{h.skipped}</td>
+                  <td data-label={t("date")} className="px-4 py-3 text-sky-800">
                     {h.at ? new Date(h.at).toLocaleString() : ""}
                   </td>
                 </tr>
@@ -416,7 +416,7 @@ export function KbDetail({
           {t("changesTitle")}
         </h3>
         <div className="overflow-x-auto rounded-2xl border border-sky-200 bg-white/80">
-          <table className="w-full min-w-[520px] text-left text-sm">
+          <table className="phone-cards w-full min-w-[520px] text-left text-sm">
             <thead className="bg-sky-100 text-sky-900">
               <tr>
                 <th className="px-4 py-3 font-semibold">{t("changeAction")}</th>
@@ -447,16 +447,16 @@ export function KbDetail({
               )}
               {changes.map((c) => (
                 <tr key={c.id} className="border-t border-sky-100">
-                  <td className="px-4 py-3 font-semibold text-sky-900">
+                  <td data-label={t("changeAction")} className="px-4 py-3 font-semibold text-sky-900">
                     {t(`act_${c.action}`)}
                   </td>
-                  <td className="max-w-[320px] truncate px-4 py-3 text-sky-800">
+                  <td data-label={t("changeQuestion")} data-long className="max-w-[320px] truncate px-4 py-3 text-sky-800">
                     {c.question}
                   </td>
-                  <td className="px-4 py-3 text-sky-800">
+                  <td data-label={t("changeBy")} className="px-4 py-3 text-sky-800">
                     {c.by === user?.uid ? t("you") : c.by.slice(0, 6)}
                   </td>
-                  <td className="px-4 py-3 text-sky-800">
+                  <td data-label={t("date")} className="px-4 py-3 text-sky-800">
                     {c.at ? new Date(c.at).toLocaleString() : ""}
                   </td>
                 </tr>

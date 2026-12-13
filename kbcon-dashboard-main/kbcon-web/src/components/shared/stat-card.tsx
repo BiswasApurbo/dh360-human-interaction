@@ -82,7 +82,7 @@ export function StatCard({
       onMouseMove={onMove}
       onMouseLeave={onLeave}
       style={{ rotateX, rotateY, transformPerspective: 800 }}
-      className="group relative overflow-hidden rounded-3xl border border-sky-200 bg-gradient-to-br from-sky-100 via-sky-200 to-sky-100 p-5 text-sky-900 shadow-lg shadow-sky-200/60 transition-shadow duration-300 hover:shadow-xl hover:shadow-sky-300/70"
+      className="group relative overflow-hidden rounded-3xl border border-sky-200 bg-gradient-to-br from-sky-100 via-sky-200 to-sky-100 p-3.5 sm:p-5 text-sky-900 shadow-lg shadow-sky-200/60 transition-shadow duration-300 hover:shadow-xl hover:shadow-sky-300/70"
     >
       {/* সাজানোর বৃত্ত */}
       <div className="pointer-events-none absolute -right-10 -top-10 size-40 rounded-full bg-white/50 transition-transform duration-500 group-hover:scale-125" />
@@ -94,7 +94,7 @@ export function StatCard({
       <div className="relative flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm leading-snug font-medium text-sky-800">{title}</p>
-          <motion.span className="mt-2 block text-5xl font-extrabold tracking-tight text-sky-900">
+          <motion.span className="mt-2 block text-4xl font-extrabold sm:text-5xl tracking-tight text-sky-900">
             {rounded}
           </motion.span>
         </div>
@@ -108,9 +108,9 @@ export function StatCard({
             ease: "easeInOut",
           }}
           whileHover={{ rotate: 15, scale: 1.15 }}
-          className="flex size-14 shrink-0 items-center justify-center rounded-2xl bg-white/80 text-sky-700 shadow-sm ring-1 ring-sky-300"
+          className="flex size-10 shrink-0 items-center justify-center rounded-2xl sm:size-14 bg-white/80 text-sky-700 shadow-sm ring-1 ring-sky-300"
         >
-          <Icon className="size-7" />
+          <Icon className="size-5 sm:size-7" />
         </motion.div>
       </div>
 

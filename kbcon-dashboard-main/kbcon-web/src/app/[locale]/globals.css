@@ -138,3 +138,83 @@
 .bg-page-gradient {
   background-image: linear-gradient(135deg, #f4fafe 0%, #e0f2fe 100%);
 }
+
+/* Phones: each table row becomes a card with the column name beside every value. */
+@media (max-width: 639px) {
+  table.phone-cards,
+  table.phone-cards tbody,
+  table.phone-cards tr {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  table.phone-cards thead {
+    display: none;
+  }
+  table.phone-cards tr {
+    padding: 0.5rem 0;
+  }
+  table.phone-cards tbody tr + tr {
+    border-top: 1px solid var(--color-sky-200);
+  }
+  table.phone-cards td {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.25rem 0.5rem;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 0.3rem 0.9rem;
+    border: 0;
+    background: transparent;
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  table.phone-cards td::before {
+    content: attr(data-label);
+    margin-right: auto;
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-align: left;
+    color: var(--color-sky-700);
+  }
+  table.phone-cards td > div {
+    min-width: 0;
+    justify-content: flex-end;
+  }
+  /* Long text reads better under its column name. */
+  table.phone-cards td[data-long] {
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    white-space: normal;
+  }
+  /* The row's name heads its card. */
+  table.phone-cards td[data-title] {
+    justify-content: flex-start;
+    text-align: left;
+  }
+  table.phone-cards td[data-title] > div {
+    justify-content: flex-start;
+  }
+  table.phone-cards td[data-title]::before {
+    content: none;
+  }
+  table.phone-cards td[colspan] {
+    justify-content: center;
+    text-align: center;
+  }
+  table.phone-cards td[colspan]::before {
+    content: none;
+  }
+
+  /* iPhones zoom the whole page when a smaller field is tapped. */
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}

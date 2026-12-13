@@ -263,7 +263,7 @@ export function AdminsPageContent() {
       )}
 
       <div className="overflow-x-auto rounded-2xl border border-sky-200 bg-white/90 shadow-sm">
-        <table className="w-full min-w-[680px] text-left text-sm">
+        <table className="phone-cards w-full min-w-[680px] text-left text-sm">
           <thead className="bg-sky-100/70 text-sky-900">
             <tr>
               <th className="px-2 py-3 font-semibold">{t("name")}</th>
@@ -322,13 +322,13 @@ export function AdminsPageContent() {
                   animate={{ opacity: 1 }}
                   className="border-t border-sky-100 hover:bg-sky-50/40 transition-colors"
                 >
-                  <td className="px-2 py-3 font-medium text-sky-950">
+                  <td data-label={t("name")} className="px-2 py-3 font-medium text-sky-950">
                     <div className="min-w-28 max-w-56 wrap-anywhere">{a.name}</div>
                   </td>
-                  <td className="px-2 py-3 text-sky-800 font-mono text-xs">
+                  <td data-label={t("email")} className="px-2 py-3 text-sky-800 font-mono text-xs">
                     <div className="min-w-36 max-w-72 wrap-anywhere">{a.email}</div>
                   </td>
-                  <td className="px-2 py-3">
+                  <td data-label="Role" className="px-2 py-3">
                     <span
                       className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold ${
                         isAccountSuper
@@ -344,7 +344,7 @@ export function AdminsPageContent() {
                       <span>{isAccountSuper ? "Super Admin" : "Admin"}</span>
                     </span>
                   </td>
-                  <td className="px-2 py-3">
+                  <td data-label="Assigned Robots" className="px-2 py-3">
                     {isAccountSuper ? (
                       <span className="text-xs text-purple-700 font-semibold">
                         All Robots
@@ -364,7 +364,7 @@ export function AdminsPageContent() {
                       <span className="text-xs text-slate-400 italic">None</span>
                     )}
                   </td>
-                  <td className="px-2 py-3">
+                  <td data-label={t("status")} className="px-2 py-3">
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                         a.active
@@ -375,7 +375,7 @@ export function AdminsPageContent() {
                       {a.active ? t("active") : t("disabled")}
                     </span>
                   </td>
-                  <td className="px-2 py-3">
+                  <td data-label="Permissions" className="px-2 py-3">
                     {isAccountSuper ? (
                       <span className="text-xs text-purple-700 font-semibold">
                         All Permitted
@@ -395,7 +395,7 @@ export function AdminsPageContent() {
                       </div>
                     )}
                   </td>
-                  <td className="bg-white px-2 py-3 text-right md:sticky md:right-0 md:border-l md:border-sky-100">
+                  <td data-label="" className="bg-white px-2 py-3 text-right md:sticky md:right-0 md:border-l md:border-sky-100">
                     <div className="flex items-center justify-end gap-1">
                       {!isAccountSuper && (
                         <>
