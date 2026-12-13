@@ -27,6 +27,7 @@ from dh360_hi.integrations.eliva import (
     ElivaSonioxAdapter,
 )
 from dh360_hi.integrations.eliva.adapters import build_kbcon_system_instruction
+from dh360_hi.vision.frame import WebcamFrameSource
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,9 @@ def handle_serve(args: argparse.Namespace) -> int:
     for attempt in range(1, max_retries + 1):
         try:
             frame_source = _build_frame_source(args)
+            if isinstance(frame_source, WebcamFrameSource):
+                # The screen waits for the API: never hold it back for the camera.
+                frame_source.open_in_background = True
             service = create_interaction_service(
                 config=config, frame_source=frame_source, enable_perception=True
             )

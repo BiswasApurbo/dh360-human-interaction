@@ -1,5 +1,7 @@
 """Unit tests for Frame and FrameSource implementations."""
 
+import threading
+import time
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -141,3 +143,71 @@ def test_webcam_frame_source_180_rotation() -> None:
     assert source._latest_image is not None
     assert np.array_equal(source._latest_image[99, 99], [255, 255, 255])
     assert np.array_equal(source._latest_image[0, 0], [0, 0, 0])
+
+
+class _LateCapture:
+    """A camera that answers only when the test lets it."""
+
+    def __init__(self) -> None:
+        self.released = False
+
+    def isOpened(self) -> bool:  # noqa: N802 - mirrors cv2.VideoCapture
+        return not self.released
+
+    def get(self, _prop: int) -> float:
+        return 0.0
+
+    def read(self):
+        time.sleep(0.01)
+        return True, np.zeros((4, 4, 3), dtype=np.uint8)
+
+    def release(self) -> None:
+        self.released = True
+
+
+def _slow_source(monkeypatch, answer: threading.Event) -> tuple[WebcamFrameSource, _LateCapture]:
+    source = WebcamFrameSource(camera_index=0)
+    source.open_in_background = True
+    capture = _LateCapture()
+
+    def open_device(_index: int) -> _LateCapture:
+        answer.wait(timeout=5)
+        return capture
+
+    monkeypatch.setattr(source, "_open_device", open_device)
+    monkeypatch.setattr(source, "_discover_candidate_indices", lambda: [0])
+    return source, capture
+
+
+def test_a_slow_camera_does_not_hold_back_open(monkeypatch) -> None:
+    answer = threading.Event()
+    source, _ = _slow_source(monkeypatch, answer)
+    started = time.monotonic()
+    source.open()
+    assert time.monotonic() - started < 1
+    assert source.is_opened
+    assert source.read(timeout=0.05) is None
+
+    answer.set()
+    frame = None
+    for _ in range(100):
+        frame = source.read(timeout=0.05)
+        if frame is not None:
+            break
+    assert frame is not None
+    source.release()
+    assert not source.is_opened
+
+
+def test_a_camera_that_answers_after_release_is_closed(monkeypatch) -> None:
+    answer = threading.Event()
+    source, capture = _slow_source(monkeypatch, answer)
+    source.open()
+    time.sleep(0.1)
+    worker = source._thread
+    assert worker is not None
+    source.release()
+    answer.set()
+    worker.join(timeout=5)
+    assert capture.released
+    assert not source.is_opened

@@ -194,6 +194,9 @@ class WebcamFrameSource(FrameSource):
         self.target_fps = target_fps
         self.prefer_mjpeg = prefer_mjpeg
         self.auto_discover = auto_discover
+        # A camera that is slow to deliver blocks each attempt for many seconds. A server
+        # sets this so that ``open`` returns at once and the worker thread connects.
+        self.open_in_background = False
         self._cap: cv2.VideoCapture | None = None
         self._frame_id = 0
         self._fps = target_fps or 30.0
@@ -327,6 +330,10 @@ class WebcamFrameSource(FrameSource):
                     new_index = idx
                     break
 
+            if new_cap is not None and self._stop_event.is_set():
+                # Released while this attempt was still waiting on the device.
+                new_cap.release()
+                return False
             if new_cap is not None:
                 self.camera_index = new_index
                 self._cap = new_cap
@@ -342,7 +349,27 @@ class WebcamFrameSource(FrameSource):
         finally:
             self._device_lock.release()
 
+    def _start_worker(self) -> None:
+        self._frame_id = 0
+        self._read_timestamps.clear()
+        self._consecutive_read_failures = 0
+        self._latest_frame_seq = 0
+        self._last_delivered_seq = -1
+        self._latest_image = None
+
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._capture_worker,
+            name=f"WebcamCapture-{self.camera_index}",
+            daemon=True,
+        )
+        self._thread.start()
+
     def open(self) -> None:
+        if self.open_in_background:
+            self._start_worker()
+            return
+
         candidates = self._discover_candidate_indices()
 
         cap = None
@@ -372,20 +399,7 @@ class WebcamFrameSource(FrameSource):
         self._resolution = (width, height)
         if raw_fps > 0:
             self._fps = float(raw_fps)
-        self._frame_id = 0
-        self._read_timestamps.clear()
-        self._consecutive_read_failures = 0
-        self._latest_frame_seq = 0
-        self._last_delivered_seq = -1
-        self._latest_image = None
-
-        self._stop_event.clear()
-        self._thread = threading.Thread(
-            target=self._capture_worker,
-            name=f"WebcamCapture-{self.camera_index}",
-            daemon=True,
-        )
-        self._thread.start()
+        self._start_worker()
 
     def _capture_worker(self) -> None:
         """Background thread continuously pulling frames to prevent capture stalls."""
@@ -478,6 +492,8 @@ class WebcamFrameSource(FrameSource):
 
     @property
     def is_opened(self) -> bool:
+        if self.open_in_background and self._thread is not None and self._thread.is_alive():
+            return True
         return self._cap is not None and self._cap.isOpened()
 
     @property
