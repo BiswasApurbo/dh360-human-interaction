@@ -176,7 +176,7 @@ def test_thinking_shows_at_the_end_of_a_sentence_and_goes_back_if_speech_continu
     coordinator._is_active_voice_session = True
     coordinator._set_state("listening")
 
-    ears.on_sentence_end()
+    ears.on_sentence_end("")
     assert coordinator.current_state == "thinking"
     coordinator._on_speech_progress("and another thing")
     assert coordinator.current_state == "listening"
@@ -185,6 +185,6 @@ def test_thinking_shows_at_the_end_of_a_sentence_and_goes_back_if_speech_continu
 
 def test_a_sentence_end_outside_a_conversation_changes_nothing() -> None:
     coordinator = _coordinator(None, None)
-    coordinator._on_sentence_end()
+    coordinator._on_sentence_end("")
     assert coordinator.current_state != "thinking"
     coordinator.close()

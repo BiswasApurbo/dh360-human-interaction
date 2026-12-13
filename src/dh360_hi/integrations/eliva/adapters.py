@@ -1071,7 +1071,7 @@ class ElivaSonioxAdapter(STTProvider):
         self._is_held_fn = is_held_fn
         self._shared_capture = shared_capture
         # Called when the recogniser first marks a sentence as finished.
-        self.on_sentence_end: Callable[[], None] | None = None
+        self.on_sentence_end: Callable[[str], None] | None = None
         self._is_held: bool = False
         self._lock = threading.Lock()
         self._stt_module: Any | None = None
@@ -1456,6 +1456,8 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         self._speak_fn = speak_fn
         # Connecting and signing in to the speech service takes about a second: do it once.
         self._google_client: Any = None
+        # One sentence synthesized ahead of time, keyed by (sentence, language).
+        self._prepared: tuple[tuple[str, str], threading.Event, list[bytes]] | None = None
         self._interrupt_fn = interrupt_fn
         self._is_playing_fn = is_playing_fn
         self._client = client
@@ -1708,6 +1710,35 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                 details={"reason": "MISSING_CREDENTIALS"},
             ) from exc
 
+    def prepare(self, sentence: str, language: SupportedLanguage = "bn") -> None:
+        """Synthesize ``sentence`` now so that ``speak_stream`` can play it at once."""
+        ready = threading.Event()
+        parts: list[bytes] = []
+        with self._lock:
+            self._prepared = ((sentence, language), ready, parts)
+        try:
+            from google.cloud import texttospeech
+            from google.oauth2 import service_account
+
+            client = self._client or self._init_google_client(texttospeech, service_account)
+            voice_name, language_code = self._resolve_voice(language)
+            parts.extend(
+                self._synthesize(client, texttospeech, sentence, voice_name, language_code) or []
+            )
+        except Exception as exc:
+            logger.debug("ElivaGoogleTTSAdapter: could not prepare speech: %s", exc)
+        finally:
+            ready.set()
+
+    def _take_prepared(self, sentence: str, language: str) -> list[bytes] | None:
+        with self._lock:
+            prepared = self._prepared
+            if prepared is None or prepared[0] != (sentence, language):
+                return None
+            self._prepared = None
+        prepared[1].wait(timeout=10.0)
+        return prepared[2] or None
+
     def speak_stream(
         self,
         sentences: Iterable[str],
@@ -1741,7 +1772,9 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                         tts_mod = texttospeech
                         if client is None:
                             client = self._init_google_client(tts_mod, service_account)
-                    parts = self._synthesize(client, tts_mod, sentence, voice_name, language_code)
+                    parts = self._take_prepared(sentence, language) or self._synthesize(
+                        client, tts_mod, sentence, voice_name, language_code
+                    )
                     for part in parts or []:
                         clips.put(part)
             except Exception as exc:

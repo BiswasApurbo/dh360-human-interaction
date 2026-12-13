@@ -48,6 +48,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
+from dh360_hi.application.answer_draft import AnswerDraft
 from dh360_hi.contracts.dialogue import (
     VALID_LANGUAGES,
     DialogueSessionState,
@@ -115,6 +116,49 @@ def _take_sentence(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _requested_language(text: str, default: SupportedLanguage) -> SupportedLanguage:
+    """The language the question asks to be answered in, or ``default``."""
+    text_lower = text.lower()
+    if any(
+        p in text_lower
+        for p in (
+            "answer in english",
+            "speak in english",
+            "reply in english",
+            "please answer in english",
+            "ইংরেজিতে বলো",
+            "ইংরেজিতে বলুন",
+            "ইংলিশে বলো",
+        )
+    ):
+        return "en"
+    elif any(
+        p in text_lower
+        for p in (
+            "answer in bangla",
+            "speak in bangla",
+            "please answer in bangla",
+            "বাংলায় বলো",
+            "বাংলায় বলুন",
+            "বাংলায় উত্তর দাও",
+        )
+    ):
+        return "bn"
+    return default
+
+
+def _draft_key(
+    prompt: str, context: str, language: str, history: list[DialogueTurn]
+) -> tuple[Any, ...]:
+    """Everything the model is given: an early answer is used only if all of it matches."""
+    return (
+        " ".join(prompt.split()),
+        context,
+        language,
+        tuple((turn.role, turn.text) for turn in history),
+    )
+
+
 class _WrongLanguageError(Exception):
     """A Bangla robot's model began its answer in another language."""
 
@@ -140,6 +184,7 @@ class DialogueCoordinator:
         self._auth_controller = authorization_controller
         self._llm_provider = llm_provider
         self._stt_provider = stt_provider
+        self._draft: AnswerDraft | None = None
         # True while "thinking" is shown for a sentence that may still be continued.
         self._thinking_early = False
         recogniser: Any = stt_provider
@@ -487,6 +532,7 @@ class DialogueCoordinator:
 
     def _on_speech_progress(self, _partial_text: str) -> None:
         """New words arrived: the user is speaking, so restart the inactivity countdown."""
+        self._discard_draft()
         self._resume_listening_display()
         with self._state_lock:
             waiting_for_speech = (
@@ -495,7 +541,7 @@ class DialogueCoordinator:
         if waiting_for_speech:
             self._arm_inactivity_timer()
 
-    def _on_sentence_end(self) -> None:
+    def _on_sentence_end(self, heard: str = "") -> None:
         """Show "thinking" as soon as a sentence ends, while still listening for more.
 
         The question is only taken after a longer quiet, so that someone who pauses
@@ -506,6 +552,102 @@ class DialogueCoordinator:
                 return
             self._thinking_early = True
             self._set_state("thinking")
+        if heard.strip():
+            threading.Thread(
+                target=self._start_draft, args=(heard.strip(),), daemon=True, name="KBCON-Draft"
+            ).start()
+
+    def _start_draft(self, prompt: str) -> None:
+        """Begin the answer while still listening, so the quiet wait is not wasted.
+
+        Only for anonymous speakers: nothing private is sent to the model on a guess.
+        """
+        try:
+            llm: Any = self._llm_provider
+            tts: Any = self._tts_provider
+            if (
+                not callable(getattr(type(llm), "generate_response_stream", None))
+                or not callable(getattr(type(tts), "prepare", None))
+                or self._knowledge_service is None
+            ):
+                return
+            auth = self._auth_controller.get_current() if self._auth_controller else None
+            if auth is not None and auth.is_authorized:
+                return
+            with self._state_lock:
+                if not self._thinking_early:
+                    return
+                session = self._session_state
+                if session is not None and session.person_id is not None:
+                    return
+                history = session.get_turns() if session is not None else []
+
+            from dh360_hi.backend.robot_registry import RobotRegistry
+
+            robot = RobotRegistry.get_instance().get_active_robot()
+            # The same words and language the voice loop will hand to the turn.
+            prompt = self._strip_wake_phrase(prompt)
+            if not prompt:
+                return
+            language = _requested_language(prompt, self._robot_language())
+            direct = self._knowledge_service.resolve_direct_kbcon_inquiry(prompt, language=language)
+            context = self._knowledge_service.build_knowledge_context(
+                query=prompt,
+                language=language,
+                auth_session=None,
+                requested_person_id=None,
+                tenant_id=None,
+                robot_id=robot.robot_id if robot else None,
+            )
+
+            def write() -> Iterator[str]:
+                if direct is not None:
+                    yield direct + " "
+                    return
+                yield from llm.generate_response_stream(
+                    prompt=prompt,
+                    filtered_context=context,
+                    language=language,
+                    session_history=history,
+                )
+
+            def prepare_first(text: str) -> bool:
+                found = _take_sentence(text)
+                if found is None:
+                    return False
+                threading.Thread(
+                    target=tts.prepare,
+                    args=(found[0].strip(), language),
+                    daemon=True,
+                    name="KBCON-DraftSpeech",
+                ).start()
+                return True
+
+            with self._state_lock:
+                if not self._thinking_early:
+                    return
+                self._discard_draft()
+                self._draft = AnswerDraft(
+                    _draft_key(prompt, context, language, history), write, prepare_first
+                )
+        except Exception:
+            logger.warning("Could not prepare an answer early", exc_info=True)
+
+    def _discard_draft(self) -> None:
+        with self._state_lock:
+            if self._draft is not None:
+                self._draft.cancel()
+                self._draft = None
+
+    def _take_draft(self, key: tuple[Any, ...]) -> AnswerDraft | None:
+        """Hand over the early answer if it was written for exactly this request."""
+        with self._state_lock:
+            draft, self._draft = self._draft, None
+        if draft is None or draft.key != key:
+            if draft is not None:
+                draft.cancel()
+            return None
+        return draft
 
     def _resume_listening_display(self) -> None:
         with self._state_lock:
@@ -992,32 +1134,7 @@ class DialogueCoordinator:
                 base_lang = "bn"
             target_lang = base_lang
             if user_text:
-                text_lower = user_text.lower()
-                if any(
-                    p in text_lower
-                    for p in (
-                        "answer in english",
-                        "speak in english",
-                        "reply in english",
-                        "please answer in english",
-                        "ইংরেজিতে বলো",
-                        "ইংরেজিতে বলুন",
-                        "ইংলিশে বলো",
-                    )
-                ):
-                    target_lang = "en"
-                elif any(
-                    p in text_lower
-                    for p in (
-                        "answer in bangla",
-                        "speak in bangla",
-                        "please answer in bangla",
-                        "বাংলায় বলো",
-                        "বাংলায় বলুন",
-                        "বাংলায় উত্তর দাও",
-                    )
-                ):
-                    target_lang = "bn"
+                target_lang = _requested_language(user_text, target_lang)
 
         # Fast non-blocking check: prevent voice turn if mic is muted or speaker is active
         if user_text is None:
@@ -1688,7 +1805,12 @@ class DialogueCoordinator:
                 and fresh.person_id == person_id
             )
 
+        draft = self._take_draft(_draft_key(prompt, knowledge_context, language, history))
+
         def tokens() -> Iterator[str]:
+            if draft is not None:
+                yield from draft.tokens()
+                return
             if direct_response is not None:
                 yield direct_response
                 return

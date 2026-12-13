@@ -88,7 +88,7 @@ def no_speech_timeout_seconds() -> float:
 # Callbacks
 # -----------------------
 _live_callback: Callable[[str], None] | None = None
-_sentence_end_callback: Callable[[], None] | None = None
+_sentence_end_callback: Callable[[str], None] | None = None
 
 # -----------------------
 # Thread control
@@ -317,7 +317,7 @@ def ws_receiver(
             ended_before = endpoint_reached
             endpoint_reached = text.rstrip().endswith("<end>")
             if endpoint_reached and not ended_before and latest_text and _sentence_end_callback:
-                _sentence_end_callback()
+                _sentence_end_callback(latest_text)
 
             if msg.get("finished", False):
                 result_container["text"] = latest_text
