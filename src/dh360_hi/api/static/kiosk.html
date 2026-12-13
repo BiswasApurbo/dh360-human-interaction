@@ -652,6 +652,7 @@
     const MIN_SCROLL_PX_PER_SECOND = 50;
     const MAX_SCROLL_PX_PER_SECOND = 120;
     let shownAnswerKey = null;
+    let shownTurnId = null;
     let scrollTimer = null;
     let scrollFrame = null;
 
@@ -660,10 +661,11 @@
       cancelAnimationFrame(scrollFrame);
     }
 
-    function startAnswerScroll() {
+    function startAnswerScroll(keepPlace) {
       stopAnswerScroll();
       const viewport = document.getElementById("answer-viewport");
-      viewport.scrollLeft = 0;
+      const from = keepPlace === true ? viewport.scrollLeft : 0;
+      viewport.scrollLeft = from;
       scrollTimer = setTimeout(() => {
         const distance = viewport.scrollWidth - viewport.clientWidth;
         if (distance <= 1) return;
@@ -673,12 +675,12 @@
         let startedAt = null;
         const step = (now) => {
           if (startedAt === null) startedAt = now;
-          const position = Math.min(distance, (now - startedAt) / 1000 * speed);
+          const position = Math.min(distance, from + (now - startedAt) / 1000 * speed);
           viewport.scrollLeft = position;
           if (position < distance) scrollFrame = requestAnimationFrame(step);
         };
         scrollFrame = requestAnimationFrame(step);
-      }, SCROLL_START_DELAY_MS);
+      }, from ? 0 : SCROLL_START_DELAY_MS);
     }
 
     // Snapshots repeat while an answer is spoken, so only a new answer restarts scrolling.
@@ -686,8 +688,12 @@
       const key = JSON.stringify([turnId || "", text]);
       if (key === shownAnswerKey) return;
       shownAnswerKey = key;
-      document.getElementById("subtitle-robot").textContent = text;
-      startAnswerScroll();
+      const line = document.getElementById("subtitle-robot");
+      // An answer still being written arrives a sentence at a time.
+      const grew = turnId && turnId === shownTurnId && text.startsWith(line.textContent);
+      shownTurnId = turnId;
+      line.textContent = text;
+      startAnswerScroll(Boolean(grew));
     }
 
     window.addEventListener("resize", startAnswerScroll);

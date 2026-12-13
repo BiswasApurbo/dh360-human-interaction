@@ -26,12 +26,13 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import queue
 import re
 import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from dh360_hi.contracts.dialogue import (
@@ -1449,6 +1450,8 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         self.voice_bn = os.getenv("GOOGLE_TTS_VOICE_BN", voice_bn)
         self.voice_en = os.getenv("GOOGLE_TTS_VOICE_EN", voice_en)
         self._speak_fn = speak_fn
+        # Connecting and signing in to the speech service takes about a second: do it once.
+        self._google_client: Any = None
         self._interrupt_fn = interrupt_fn
         self._is_playing_fn = is_playing_fn
         self._client = client
@@ -1671,6 +1674,12 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         return self.voice_bn, "bn-BD"
 
     def _init_google_client(self, tts_mod: Any, sa_mod: Any) -> Any:
+        """Return the speech service client, creating it on first use."""
+        if self._google_client is None:
+            self._google_client = self._create_google_client(tts_mod, sa_mod)
+        return self._google_client
+
+    def _create_google_client(self, tts_mod: Any, sa_mod: Any) -> Any:
         """Initialize Google Cloud TextToSpeechClient using available credentials."""
         sa_json = self._credentials_json or os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
         sa_file = self._credentials_file or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
@@ -1695,6 +1704,76 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                 details={"reason": "MISSING_CREDENTIALS"},
             ) from exc
 
+    def speak_stream(
+        self,
+        sentences: Iterable[str],
+        language: SupportedLanguage = "bn",
+        on_start: Callable[[], None] | None = None,
+    ) -> None:
+        """Speak sentences as they arrive, preparing the next while one is playing.
+
+        Blocks until everything has played or ``interrupt`` is called. ``on_start`` runs
+        once, just before the first audio. Errors from ``sentences`` are raised here.
+        """
+        with self._lock:
+            self._interrupted = False
+
+        clips: queue.Queue[Any] = queue.Queue()
+        finished = threading.Event()
+        started = False
+
+        def produce() -> None:
+            try:
+                client = self._client
+                voice_name, language_code = self._resolve_voice(language)
+                tts_mod: Any = None
+                for sentence in sentences:
+                    if finished.is_set():
+                        return
+                    if tts_mod is None:
+                        from google.cloud import texttospeech
+                        from google.oauth2 import service_account
+
+                        tts_mod = texttospeech
+                        if client is None:
+                            client = self._init_google_client(tts_mod, service_account)
+                    parts = self._synthesize(client, tts_mod, sentence, voice_name, language_code)
+                    for part in parts or []:
+                        clips.put(part)
+            except Exception as exc:
+                clips.put(exc)
+            finally:
+                clips.put(None)
+
+        threading.Thread(target=produce, daemon=True, name="KBCON-SentenceTTS").start()
+        try:
+            while True:
+                with self._lock:
+                    if self._interrupted:
+                        return
+                try:
+                    item = clips.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    return
+                if isinstance(item, Exception):
+                    raise item
+                if not started:
+                    started = True
+                    with self._lock:
+                        self._is_playing = True
+                    self._notify_playback_start()
+                    if on_start is not None:
+                        on_start()
+                self._play_audio(item, True)
+        finally:
+            finished.set()
+            with self._lock:
+                self._is_playing = False
+            if started:
+                self._notify_playback_stop()
+
     def _synthesize_and_stream(
         self,
         client: Any,
@@ -1705,6 +1784,31 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         blocking: bool = True,
     ) -> None:
         """Perform TTS synthesis and stream to sound device."""
+        audio_parts = self._synthesize(client, tts_mod, text, voice_name, language_code)
+        if audio_parts is None:
+            return
+
+        # Before playing audio frames through physical speaker, pause microphone capture (half-duplex lock)
+        self._notify_playback_start()
+
+        for index, audio in enumerate(audio_parts):
+            with self._lock:
+                if self._interrupted:
+                    break
+            # Only a single-part answer may play in the background; earlier parts must finish.
+            self._play_audio(audio, blocking or index < len(audio_parts) - 1)
+        if blocking or self._interrupted:
+            self._notify_playback_stop()
+
+    def _synthesize(
+        self,
+        client: Any,
+        tts_mod: Any,
+        text: str,
+        voice_name: str,
+        language_code: str,
+    ) -> list[bytes] | None:
+        """Return the audio for ``text``, or ``None`` if interrupted meanwhile."""
         api_voice = voice_name
         api_lang = language_code
         if api_lang.lower().startswith("bn"):
@@ -1728,9 +1832,8 @@ class ElivaGoogleTTSAdapter(TTSProvider):
             spoken_text = prepare_english_speech(text)
         else:
             spoken_text = text
-        chunks = split_for_synthesis(spoken_text)
         audio_parts: list[bytes] = []
-        for chunk in chunks:
+        for chunk in split_for_synthesis(spoken_text):
             for attempt in (1, 2):
                 try:
                     response = client.synthesize_speech(
@@ -1742,7 +1845,7 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                 except Exception as exc:
                     with self._lock:
                         if self._interrupted:
-                            return
+                            return None
                     # Nothing has been played yet, so a second try cannot repeat any audio.
                     logger.warning(
                         "ElivaGoogleTTSAdapter: speech synthesis attempt %d failed: %s: %s",
@@ -1754,20 +1857,9 @@ class ElivaGoogleTTSAdapter(TTSProvider):
                         raise
             with self._lock:
                 if self._interrupted:
-                    return
+                    return None
             audio_parts.append(response.audio_content)
-
-        # Before playing audio frames through physical speaker, pause microphone capture (half-duplex lock)
-        self._notify_playback_start()
-
-        for index, audio in enumerate(audio_parts):
-            with self._lock:
-                if self._interrupted:
-                    break
-            # Only a single-part answer may play in the background; earlier parts must finish.
-            self._play_audio(audio, blocking or index < len(audio_parts) - 1)
-        if blocking or self._interrupted:
-            self._notify_playback_stop()
+        return audio_parts
 
     def _play_audio(self, audio: bytes, blocking: bool) -> None:
         """Play one synthesized clip, raising if no player could actually play it."""

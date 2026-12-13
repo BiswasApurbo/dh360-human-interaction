@@ -96,6 +96,29 @@ def _is_mostly_bangla(text: str) -> bool:
     return latin == 0 or bangla >= 0.4 * (bangla + latin)
 
 
+# A full stop after one of these does not end a sentence: titles, initials, list numbers.
+_NOT_AN_END = re.compile(
+    r"(?:(?<![A-Za-z])(?:Dr|Mr|Mrs|Ms|Prof|Engr|Brig|Gen|Md|Mohd|St|vs|etc|e\.g|i\.e|[A-Za-z])"
+    r"|(?:^|\s)[0-9\u09e6-\u09ef]+|(?<![\u0980-\u09ff])(?:ডা|ড|মো))\.$"
+)
+_SENTENCE_BREAK = re.compile(r"(?<=[।!?.])\s+|\n+")
+# Shorter pieces are spoken together with what follows.
+_MIN_SPOKEN_PIECE = 12
+
+
+def _take_sentence(text: str) -> tuple[str, str] | None:
+    """Split the first finished sentence off ``text``, or ``None`` if none is finished."""
+    for found in _SENTENCE_BREAK.finditer(text):
+        sentence = text[: found.start()].strip()
+        if len(sentence) >= _MIN_SPOKEN_PIECE and not _NOT_AN_END.search(sentence):
+            return text[: found.end()], text[found.end() :]
+    return None
+
+
+class _WrongLanguageError(Exception):
+    """A Bangla robot's model began its answer in another language."""
+
+
 class DialogueCoordinator:
     """Coordinates conversational dialogue sessions with DH360 runtime and lifecycle events."""
 
@@ -1238,7 +1261,46 @@ class DialogueCoordinator:
                 or getattr(self._llm_provider, "_generator_fn", None) is not None
             )
 
-            if is_test_double and self._llm_provider is not None:
+            # Speak each sentence as soon as it is written, instead of after the whole
+            # answer. Anything that cannot be handled this way takes the path below.
+            spoken: tuple[str, str | None] | None = None
+            if (
+                speak_response
+                and blocking_tts
+                and not is_mock_llm
+                and not is_test_double
+                and callable(getattr(type(self._tts_provider), "speak_stream", None))
+                and (
+                    direct_response is not None
+                    or callable(getattr(type(self._llm_provider), "generate_response_stream", None))
+                )
+            ):
+                uses_private_facts = is_direct_profile_response or (
+                    requested_person_id is not None
+                    and active_auth is not None
+                    and (
+                        "Authorized Person Context:" in knowledge_context
+                        or "অনুমোদিত ব্যক্তির তথ্য:" in knowledge_context
+                    )
+                )
+                spoken = self._speak_while_writing(
+                    turn_id=turn_id,
+                    turn_seq=turn_seq,
+                    prompt=prompt_text,
+                    knowledge_context=knowledge_context,
+                    history=history_snapshot,
+                    language=target_lang,
+                    direct_response=direct_response,
+                    session_id=originating_session_id,
+                    person_id=originating_person_id,
+                    was_privileged=was_privileged,
+                    is_private=bool(was_privileged and uses_private_facts)
+                    or any(turn.metadata.get("is_privileged") for turn in history_snapshot),
+                )
+
+            if spoken is not None:
+                response_text, error_code = spoken
+            elif is_test_double and self._llm_provider is not None:
                 # Test spies and mock generators need to be called to verify test expectations
                 try:
                     try:
@@ -1324,7 +1386,8 @@ class DialogueCoordinator:
                         error_code = "LLM_ERROR"
 
             if (
-                target_lang == "bn"
+                spoken is None
+                and target_lang == "bn"
                 and error_code is None
                 and direct_response is None
                 and self._llm_provider is not None
@@ -1463,7 +1526,7 @@ class DialogueCoordinator:
                 turn.metadata.get("is_privileged") for turn in history_snapshot
             )
 
-            if should_speak and self._tts_provider is not None:
+            if should_speak and spoken is None and self._tts_provider is not None:
                 with self._speech_lock:
                     if not self._is_turn_interrupted(turn_seq):
                         with self._state_lock:
@@ -1550,6 +1613,128 @@ class DialogueCoordinator:
                 self._arm_inactivity_timer()
 
             return model_turn
+
+    def _speak_while_writing(
+        self,
+        *,
+        turn_id: str,
+        turn_seq: int,
+        prompt: str,
+        knowledge_context: str,
+        history: list[DialogueTurn],
+        language: SupportedLanguage,
+        direct_response: str | None,
+        session_id: str,
+        person_id: str | None,
+        was_privileged: bool,
+        is_private: bool,
+    ) -> tuple[str, str | None] | None:
+        """Play the answer sentence by sentence while the model is still writing it.
+
+        Returns the answer and an error code, or ``None`` if nothing was heard and the
+        ordinary path should produce the answer instead.
+        """
+        written: list[str] = []
+        heard = threading.Event()
+
+        def may_continue() -> bool:
+            if self._is_turn_interrupted(turn_seq):
+                return False
+            with self._state_lock:
+                session = self._session_state
+                same = (
+                    session is not None
+                    and session.session_id == session_id
+                    and session.person_id == person_id
+                )
+                if is_private and not same:
+                    return False
+            if not was_privileged:
+                return True
+            fresh = self._auth_controller.get_current() if self._auth_controller else None
+            return bool(
+                fresh is not None
+                and fresh.is_active
+                and fresh.is_authorized
+                and fresh.person_id == person_id
+            )
+
+        def tokens() -> Iterator[str]:
+            if direct_response is not None:
+                yield direct_response
+                return
+            assert self._llm_provider is not None
+            yield from self._llm_provider.generate_response_stream(  # type: ignore[attr-defined]
+                prompt=prompt,
+                filtered_context=knowledge_context,
+                language=language,
+                session_history=history,
+            )
+
+        def show(piece: str) -> str:
+            if (
+                not written
+                and language == "bn"
+                and direct_response is None
+                and not _is_mostly_bangla(piece)
+            ):
+                raise _WrongLanguageError
+            written.append(piece)
+            self._update_turn(
+                turn_id, "speaking" if heard.is_set() else "ready", "".join(written).strip()
+            )
+            return piece.strip()
+
+        def sentences() -> Iterator[str]:
+            waiting = ""
+            for token in tokens():
+                waiting += token
+                while (found := _take_sentence(waiting)) is not None:
+                    piece, waiting = found
+                    if not may_continue():
+                        return
+                    yield show(piece)
+            if waiting.strip() and may_continue():
+                yield show(waiting)
+
+        def on_start() -> None:
+            heard.set()
+            self._update_turn(turn_id, "speaking")
+            self._set_state("answering", turn_id=turn_id)
+            if self._stt_provider is not None:
+                with contextlib.suppress(Exception):
+                    self._stt_provider.hold()
+
+        error: str | None = None
+        with self._speech_lock:
+            if self._is_turn_interrupted(turn_seq):
+                return "", None
+            with self._state_lock:
+                self._speaking_turn_id = turn_id
+                self._speaking_is_private = is_private
+            try:
+                self._tts_provider.speak_stream(  # type: ignore[union-attr]
+                    sentences(), language=language, on_start=on_start
+                )
+            except _WrongLanguageError:
+                return None
+            except Exception as exc:
+                logger.warning("DialogueCoordinator: sentence playback failed: %r", exc)
+                if not heard.is_set():
+                    return None
+                error = getattr(exc, "code", "TTS_ERROR")
+            finally:
+                with self._state_lock:
+                    self._speaking_turn_id = ""
+                    self._speaking_is_private = True
+                if self._stt_provider is not None and not self._is_turn_interrupted(turn_seq):
+                    with contextlib.suppress(Exception):
+                        self._stt_provider.release()
+
+        answer = "".join(written).strip()
+        if not answer and not self._is_turn_interrupted(turn_seq):
+            return None
+        return answer, error
 
     def _regenerate_in_bangla(
         self,

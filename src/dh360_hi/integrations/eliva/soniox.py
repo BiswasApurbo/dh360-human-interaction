@@ -435,29 +435,33 @@ def listen_once(live_callback=None, audio_queue=None, api_key: str | None = None
 
     result_container = {"text": ""}
 
+    ws = None
     try:
-        with connect(SONIOX_WS_URL, timeout=20) as ws:
-            ws.send(json.dumps(make_soniox_config(api_key=api_key)))
+        ws = connect(SONIOX_WS_URL, timeout=20)
+        ws.send(json.dumps(make_soniox_config(api_key=api_key)))
 
-            recv_thread = threading.Thread(
-                target=ws_receiver,
-                args=(ws, result_container),
-                daemon=True,
-                name="KBCON-SonioxReceiver",
-            )
-            recv_thread.start()
+        recv_thread = threading.Thread(
+            target=ws_receiver,
+            args=(ws, result_container),
+            daemon=True,
+            name="KBCON-SonioxReceiver",
+        )
+        recv_thread.start()
 
-            mic_producer_loop(ws, device_index=device_index, audio_queue=audio_queue)
+        mic_producer_loop(ws, device_index=device_index, audio_queue=audio_queue)
 
-            _dispatch_event.wait(timeout=2.0)
-            _stop_event.set()
-            recv_thread.join(timeout=2.0)
+        _dispatch_event.wait(timeout=2.0)
+        _stop_event.set()
+        recv_thread.join(timeout=2.0)
 
     except WebSocketException as e:
         print("WS error:", e)
     finally:
         _stop_event.set()
         _dispatch_event.set()
+        if ws is not None:
+            # The closing handshake takes over a second; the answer must not wait for it.
+            threading.Thread(target=ws.close, daemon=True, name="KBCON-SonioxClose").start()
 
     return result_container["text"].replace("<end>", "").strip()
 
