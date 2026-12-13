@@ -52,6 +52,15 @@ export function RobotConfigForm({
     robot.language === "en" || c.defaultLanguage === "en" ? "en" : "bn"
   );
 
+  // Unset robots speak Bangla in a female voice and English in a male one.
+  const [voice, setVoice] = useState<"female" | "male">(
+    c.voiceGender === "female" || c.voiceGender === "male"
+      ? c.voiceGender
+      : robot.language === "en"
+        ? "male"
+        : "female"
+  );
+
   const [interval, setIntervalSec] = useState(
     String(Number(c.telemetryIntervalSec) || 30)
   );
@@ -87,6 +96,7 @@ export function RobotConfigForm({
         language: lang,
         config: {
           defaultLanguage: lang,
+          voiceGender: voice,
           telemetryIntervalSec: n,
           fallbackBn: fbBn.trim(),
           fallbackEn: fbEn.trim(),
@@ -239,6 +249,22 @@ export function RobotConfigForm({
           <p className="text-[11px] text-sky-700/80">
             Controls the robot&apos;s default conversational speech and greeting language.
           </p>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="cfg-voice" className="text-sky-950 font-semibold text-xs">
+            {t("robotVoice")}
+          </Label>
+          <select
+            id="cfg-voice"
+            value={voice}
+            onChange={(e) => setVoice(e.target.value as "female" | "male")}
+            className="h-10 w-full rounded-xl border border-sky-200 bg-white px-3 text-sm font-medium text-sky-950 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-all cursor-pointer"
+          >
+            <option value="female">{t("voiceFemale")}</option>
+            <option value="male">{t("voiceMale")}</option>
+          </select>
+          <p className="text-[11px] text-sky-700/80">{t("robotVoiceHint")}</p>
         </div>
 
         {/* Telemetry Interval */}

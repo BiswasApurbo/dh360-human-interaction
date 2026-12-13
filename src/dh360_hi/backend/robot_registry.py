@@ -71,6 +71,8 @@ class RobotRecord:
     last_synced: str = ""
     knowledge_mode_id: str | None = None
     category: str = "institution"
+    # "female" or "male"; empty keeps the default voice of each language.
+    voice_gender: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Convert record to a JSON-serializable dictionary."""
@@ -88,6 +90,11 @@ class RobotRecord:
             str(data.get("language") or config_dict.get("defaultLanguage") or "bn").strip().lower()
         )
         norm_lang = "en" if raw_lang in ("en", "english") else "bn"
+
+        raw_voice = str(config_dict.get("voiceGender") or data.get("voice_gender") or "")
+        norm_voice = raw_voice.strip().lower()
+        if norm_voice not in ("female", "male"):
+            norm_voice = ""
 
         raw_k_mode = (
             data.get("knowledgeModeId")
@@ -122,6 +129,7 @@ class RobotRecord:
             robot_name = raw_name
 
         return cls(
+            voice_gender=norm_voice,
             robot_id=robot_id,
             name=robot_name,
             language=norm_lang,

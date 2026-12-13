@@ -1427,6 +1427,13 @@ def prepare_bangla_speech(text: str) -> str:
     )
 
 
+# The same two speakers in both languages, so the robot keeps its voice when the language changes.
+VOICES_BY_GENDER: dict[str, dict[str, str]] = {
+    "female": {"bn": "bn-IN-Chirp3-HD-Aoede", "en": "en-US-Chirp3-HD-Aoede"},
+    "male": {"bn": "bn-IN-Chirp3-HD-Charon", "en": "en-US-Chirp3-HD-Charon"},
+}
+
+
 class ElivaGoogleTTSAdapter(TTSProvider):
     """Adapter wrapping Google Cloud Text-to-Speech (Chirp3/HD) for DH360 audio playback.
 
@@ -1454,6 +1461,8 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         self.voice_bn = os.getenv("GOOGLE_TTS_VOICE_BN", voice_bn)
         self.voice_en = os.getenv("GOOGLE_TTS_VOICE_EN", voice_en)
         self._speak_fn = speak_fn
+        # "female" or "male" as chosen on the dashboard; empty keeps voice_bn and voice_en.
+        self.voice_gender = ""
         # Connecting and signing in to the speech service takes about a second: do it once.
         self._google_client: Any = None
         # One sentence synthesized ahead of time, keyed by (sentence, language).
@@ -1675,6 +1684,9 @@ class ElivaGoogleTTSAdapter(TTSProvider):
 
     def _resolve_voice(self, language: SupportedLanguage) -> tuple[str, str]:
         """Resolve voice name and BCP-47 language code."""
+        chosen = VOICES_BY_GENDER.get(self.voice_gender)
+        if chosen is not None:
+            return (chosen["en"], "en-US") if language == "en" else (chosen["bn"], "bn-BD")
         if language == "en":
             return self.voice_en, "en-US"
         return self.voice_bn, "bn-BD"
@@ -1715,7 +1727,7 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         ready = threading.Event()
         parts: list[bytes] = []
         with self._lock:
-            self._prepared = ((sentence, language), ready, parts)
+            self._prepared = ((sentence, self._resolve_voice(language)[0]), ready, parts)
         try:
             from google.cloud import texttospeech
             from google.oauth2 import service_account
@@ -1730,10 +1742,10 @@ class ElivaGoogleTTSAdapter(TTSProvider):
         finally:
             ready.set()
 
-    def _take_prepared(self, sentence: str, language: str) -> list[bytes] | None:
+    def _take_prepared(self, sentence: str, language: SupportedLanguage) -> list[bytes] | None:
         with self._lock:
             prepared = self._prepared
-            if prepared is None or prepared[0] != (sentence, language):
+            if prepared is None or prepared[0] != (sentence, self._resolve_voice(language)[0]):
                 return None
             self._prepared = None
         prepared[1].wait(timeout=10.0)

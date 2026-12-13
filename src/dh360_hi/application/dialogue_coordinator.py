@@ -255,7 +255,10 @@ class DialogueCoordinator:
         self._subscribe_events()
 
     def sync_robot_assignment(self, robot: Any) -> bool:
-        """Apply the robot's assigned knowledge mode and language to retrieval and persona."""
+        """Apply the robot's assigned knowledge mode, language and voice."""
+        voice: Any = self._tts_provider
+        if robot is not None and hasattr(voice, "voice_gender"):
+            voice.voice_gender = getattr(robot, "voice_gender", "")
         apply = getattr(self._knowledge_service, "apply_robot_assignment", None)
         if robot is None or not callable(apply):
             return False

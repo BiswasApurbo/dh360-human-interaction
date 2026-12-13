@@ -310,6 +310,11 @@ export function RobotDetail({ robotId }: { robotId: string }) {
           <Field label={t("language")}>
             {robot.language === "en" ? t("langEnFull") : t("langBnFull")}
           </Field>
+          <Field label={t("robotVoice")}>
+            {(robot.config.voiceGender ?? (robot.language === "en" ? "male" : "female")) === "male"
+              ? t("voiceMale")
+              : t("voiceFemale")}
+          </Field>
           <Field label={t("assignedTo")}>
             {robot.assignedAdminName ?? t("unassigned")}
           </Field>

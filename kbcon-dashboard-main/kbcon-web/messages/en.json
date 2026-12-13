@@ -178,6 +178,10 @@
     "institutionSaveFailed": "Failed to update institution settings"
   },
   "Robots": {
+    "robotVoice": "Robot voice",
+    "voiceFemale": "Female",
+    "voiceMale": "Male",
+    "robotVoiceHint": "Used for both Bangla and English.",
     "restartSoftware": "Restart software",
     "rebootRobot": "Restart Raspberry Pi",
     "confirmRestart": "Restart the robot's software and screen? It will be unavailable for about half a minute.",
