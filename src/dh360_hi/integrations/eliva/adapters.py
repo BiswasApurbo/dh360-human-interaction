@@ -45,6 +45,7 @@ from dh360_hi.contracts.dialogue import (
 from dh360_hi.contracts.errors import (
     HardwareUnavailableError,
     LLMProviderError,
+    ProviderError,
     ProviderNetworkError,
     ProviderQuotaExhaustedError,
     ProviderTimeoutError,
@@ -197,6 +198,14 @@ KNOWLEDGE SOURCE HIERARCHY & REASONING RULES
     4. Institution-Specific Uncertainty / Company-Specific Uncertainty: If asked a specific factual question about the institution that is NOT found in the provided facts,
        politely state that you do not have that specific information verified yet, instead of inventing facts. Never use this disclaimer for general world questions.
 
+CONVERSATION RULES
+    - The earlier messages are this same conversation. When the user tells you their name or anything else, remember it and say it back when asked.
+    - Words such as he, she, him, her, this person, তিনি, তাঁর, ওনার and উনি mean the person most recently talked about in the conversation, even when the provided facts are about somebody else. Answer about that person only.
+
+WEB SEARCH RULES
+    - You can search Google. Search before answering about real people, sports, news, current office holders, prices, weather, records or anything that may have changed, unless the provided facts or the conversation already answer it.
+    - Do not search for greetings, sums, questions about yourself or things said earlier in this conversation. Office holders of this institution still come only from the provided facts.
+
 {institution_rules}
 
 {lang_control_section}
@@ -239,6 +248,8 @@ class ElivaGeminiAdapter(LLMProvider):
     single-turn context assembly without persistent cross-session state.
     """
 
+    accepts_images = True
+
     def __init__(
         self,
         api_key: str | None = None,
@@ -246,6 +257,7 @@ class ElivaGeminiAdapter(LLMProvider):
         system_instruction: str = DEFAULT_ELIVA_SYSTEM_INSTRUCTION,
         client: Any | None = None,
         generator_fn: Callable[..., str] | None = None,
+        web_search: bool = True,
     ) -> None:
         """Initialize ElivaGeminiAdapter without performing network or SDK operations.
 
@@ -262,6 +274,7 @@ class ElivaGeminiAdapter(LLMProvider):
         self._client = client
         self._generator_fn = generator_fn
         self._clients: dict[str, Any] = {}
+        self._web_search = web_search
 
     def update_system_instruction(self, instruction: str) -> None:
         """Update active system instruction and invalidate client cache."""
@@ -558,6 +571,8 @@ class ElivaGeminiAdapter(LLMProvider):
         filtered_context: str,
         language: SupportedLanguage,
         session_history: list[DialogueTurn] | None = None,
+        image: bytes | None = None,
+        web_search: bool = False,
     ) -> tuple[list[Any], Any]:
         """Construct the types.GenerateContentConfig and contents payload."""
         try:
@@ -584,11 +599,21 @@ class ElivaGeminiAdapter(LLMProvider):
                     "clear Bangla script",
                 )
 
-        assembled_prompt = self._assemble_prompt(prompt, filtered_context, language)
+        if image is None:
+            assembled_prompt = self._assemble_prompt(prompt, filtered_context, language)
+        else:
+            # The note describing the picture is not a list of institution facts.
+            assembled_prompt = (
+                f"[CAMERA]:\n{filtered_context}\n\n{self._assemble_prompt(prompt, '', language)}"
+            )
 
         if types is not None:
+            tools: list[Any] | None = None
+            if web_search and image is None:
+                tools = [types.Tool(google_search=types.GoogleSearch())]
             config = types.GenerateContentConfig(
                 system_instruction=target_instruction,
+                tools=tools,
             )
 
             contents: list[Any] = []
@@ -601,12 +626,10 @@ class ElivaGeminiAdapter(LLMProvider):
                             parts=[types.Part.from_text(text=turn.text)],
                         )
                     )
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[types.Part.from_text(text=assembled_prompt)],
-                )
-            )
+            parts = [types.Part.from_text(text=assembled_prompt)]
+            if image is not None:
+                parts.insert(0, types.Part.from_bytes(data=image, mime_type="image/jpeg"))
+            contents.append(types.Content(role="user", parts=parts))
             return contents, config
         else:
             # Fallback structures for testing or environments where google-genai SDK is omitted
@@ -620,6 +643,52 @@ class ElivaGeminiAdapter(LLMProvider):
         filtered_context: str,
         language: SupportedLanguage,
         session_history: list[DialogueTurn] | None = None,
+        image: bytes | None = None,
+    ) -> str:
+        """Answer, searching Google when the model decides the question needs it."""
+        args = (prompt, filtered_context, language, session_history, image)
+        if not self._web_search or image is not None or self._generator_fn is not None:
+            return self._respond(*args, web_search=False)
+        try:
+            return self._respond(*args, web_search=True)
+        except ProviderError:
+            logger.warning("Answer with web search failed; answering without it", exc_info=True)
+            return self._respond(*args, web_search=False)
+
+    def generate_response_stream(
+        self,
+        prompt: str,
+        filtered_context: str,
+        language: SupportedLanguage,
+        session_history: list[DialogueTurn] | None = None,
+        image: bytes | None = None,
+    ) -> Any:
+        """Like `generate_response`, yielding the answer as it is written."""
+        args = (prompt, filtered_context, language, session_history, image)
+        if not self._web_search or image is not None or self._generator_fn is not None:
+            yield from self._respond_stream(*args, web_search=False)
+            return
+        started = False
+        try:
+            for token in self._respond_stream(*args, web_search=True):
+                started = True
+                yield token
+        except ProviderError:
+            # Words already spoken cannot be taken back, so only a silent failure retries.
+            if started:
+                raise
+            logger.warning("Answer with web search failed; answering without it", exc_info=True)
+            yield from self._respond_stream(*args, web_search=False)
+
+    def _respond(
+        self,
+        prompt: str,
+        filtered_context: str,
+        language: SupportedLanguage,
+        session_history: list[DialogueTurn] | None,
+        image: bytes | None,
+        *,
+        web_search: bool,
     ) -> str:
         """Generate conversational response using pre-filtered context and isolated history.
 
@@ -687,7 +756,7 @@ class ElivaGeminiAdapter(LLMProvider):
 
         # 3. Assemble prompt and payload for Gemini
         contents, config = self._build_request_config_and_contents(
-            prompt, filtered_context, language, session_history
+            prompt, filtered_context, language, session_history, image, web_search
         )
 
         last_quota_error: ProviderQuotaExhaustedError | None = None
@@ -823,30 +892,25 @@ class ElivaGeminiAdapter(LLMProvider):
             details={"model_name": self.model_name},
         )
 
-    def generate_response_stream(
+    def _respond_stream(
         self,
         prompt: str,
         filtered_context: str,
         language: SupportedLanguage,
-        session_history: list[DialogueTurn] | None = None,
+        session_history: list[DialogueTurn] | None,
+        image: bytes | None,
+        *,
+        web_search: bool,
     ) -> Any:
-        """Stream conversational response chunks incrementally for minimal TTFT.
-
-        Args:
-            prompt: User query or utterance text.
-            filtered_context: Pre-filtered knowledge facts assembled by DH360 KnowledgeService.
-            language: Target language ('bn' or 'en').
-            session_history: Isolated turn history scoped only to the current person's session.
-
-        Yields:
-            Incremental text tokens as they are produced by the LLM.
-        """
+        """Stream the answer for minimal time to the first words."""
         if not prompt or not prompt.strip():
             return
 
         # 1. Injected generator callable (testing / custom runner)
         if self._generator_fn is not None:
-            full_text = self.generate_response(prompt, filtered_context, language, session_history)
+            full_text = self._respond(
+                prompt, filtered_context, language, session_history, image, web_search=False
+            )
             words = full_text.split(" ")
             for i, w in enumerate(words):
                 yield w + (" " if i < len(words) - 1 else "")
@@ -863,7 +927,7 @@ class ElivaGeminiAdapter(LLMProvider):
             )
 
         contents, config = self._build_request_config_and_contents(
-            prompt, filtered_context, language, session_history
+            prompt, filtered_context, language, session_history, image, web_search
         )
 
         last_quota_error: ProviderQuotaExhaustedError | None = None

@@ -458,6 +458,12 @@ def _tokenize(text: str, filter_stop_words: bool = False) -> set[str]:
     return tokens
 
 
+_ASKS_WHO_YOU_ARE = re.compile(
+    r"\bwho (are|r) (you|u)\b|\b(tumi|apni) (ke|k)\b|\bke (tumi|apni)\b|"
+    r"(^| )(তুমি|আপনি) কে($|[ ?।])|(^| )কে (তুমি|আপনি)($|[ ?।])"
+)
+
+
 class KnowledgeService:
     """Service mediating access to public facts and authorized person context."""
 
@@ -1893,9 +1899,8 @@ class KnowledgeService:
                 "tomar naam ki",
                 "tomar naam ki?",
             )
-            or ("who" in tokens and "you" in tokens)
-            or ("tumi" in tokens and "ke" in tokens)
-            or ("তুমি" in tokens and "কে" in tokens)
+            # The words must be together: "can you tell me who is ..." is about someone else.
+            or _ASKS_WHO_YOU_ARE.search(q_clean) is not None
         )
 
         is_purpose = (
@@ -1920,9 +1925,10 @@ class KnowledgeService:
                 "কেন তৈরি করা হয়েছে",
                 "কেন তৈরি করা হয়েছে?",
             )
-            or ("purpose" in tokens and ("your" in tokens or "what" in tokens))
-            or ("উদ্দেশ্য" in tokens and ("তোমার" in tokens or "কি" in tokens or "কী" in tokens))
-            or ("কাজ" in tokens and ("তোমার" in tokens or "কি" in tokens or "কী" in tokens))
+            # Only the robot's own purpose: "what is his job" is about someone else.
+            or ("purpose" in tokens and "your" in tokens)
+            or ("উদ্দেশ্য" in tokens and bool(tokens & {"তোমার", "আপনার"}))
+            or ("কাজ" in tokens and bool(tokens & {"তোমার", "আপনার"}))
         )
 
         inst_name = f" {self._institution_name}" if self._institution_name else ""

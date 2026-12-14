@@ -49,6 +49,13 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from dh360_hi.application.answer_draft import AnswerDraft
+from dh360_hi.application.conversation import (
+    ConversationMemory,
+    camera_note,
+    is_camera_question,
+    retrieval_query,
+    with_follow_up_note,
+)
 from dh360_hi.contracts.dialogue import (
     VALID_LANGUAGES,
     DialogueSessionState,
@@ -178,6 +185,7 @@ class DialogueCoordinator:
         grace_period_seconds: float = 60.0,
         shared_capture: Any | None = None,
         inactivity_timeout_seconds: float = 10.0,
+        frame_provider: Callable[[], bytes | None] | None = None,
     ) -> None:
         self._event_bus = event_bus
         self._knowledge_service = knowledge_service
@@ -211,6 +219,10 @@ class DialogueCoordinator:
         self._lock = self._state_lock  # Backward compatibility alias
 
         self._session_state: DialogueSessionState | None = None
+        # Outlives the face session, which ends whenever the speaker looks away.
+        self._memory = ConversationMemory()
+        # Returns the current camera picture as a JPEG, for questions about what it sees.
+        self._frame_provider = frame_provider
         self._subscription_ids: list[int] = []
 
         # Kiosk and voice interaction runtime state
@@ -583,25 +595,26 @@ class DialogueCoordinator:
                 session = self._session_state
                 if session is not None and session.person_id is not None:
                     return
-                history = session.get_turns() if session is not None else []
+                history = self._recall(None, authorized_id=None)
 
             from dh360_hi.backend.robot_registry import RobotRegistry
 
             robot = RobotRegistry.get_instance().get_active_robot()
             # The same words and language the voice loop will hand to the turn.
             prompt = self._strip_wake_phrase(prompt)
-            if not prompt:
+            if not prompt or (self._frame_provider and is_camera_question(prompt)):
                 return
             language = _requested_language(prompt, self._robot_language())
             direct = self._knowledge_service.resolve_direct_kbcon_inquiry(prompt, language=language)
             context = self._knowledge_service.build_knowledge_context(
-                query=prompt,
+                query=retrieval_query(prompt, history),
                 language=language,
                 auth_session=None,
                 requested_person_id=None,
                 tenant_id=None,
                 robot_id=robot.robot_id if robot else None,
             )
+            context = with_follow_up_note(context, prompt, history)
 
             def write() -> Iterator[str]:
                 if direct is not None:
@@ -865,6 +878,65 @@ class DialogueCoordinator:
                 return []
             return self._session_state.get_turns(now=now)
 
+    def _recall(self, now: float | None, authorized_id: str | None) -> list[DialogueTurn]:
+        """The recent conversation, as far as whoever is speaking may hear it."""
+        with self._state_lock:
+            session = self._session_state
+            person_id = session.person_id if session is not None else None
+        return self._memory.recall(
+            now=now if now is not None else time.monotonic(),
+            person_id=person_id,
+            authorized_id=authorized_id,
+        )
+
+    def _remember(
+        self,
+        question: str,
+        answer: DialogueTurn,
+        *,
+        now: float | None,
+        person_id: str | None,
+        private: bool,
+    ) -> None:
+        self._memory.record(
+            DialogueTurn(
+                role="user",
+                text=question,
+                language=answer.language,
+                timestamp=answer.timestamp,
+                metadata={"is_privileged": private},
+            ),
+            answer,
+            now=now if now is not None else time.monotonic(),
+            person_id=person_id,
+            private_owner=person_id if private else None,
+        )
+
+    def _look(self, question: str, language: SupportedLanguage) -> tuple[bytes | None, str]:
+        """The camera picture and who is in it, when the question needs them."""
+        if self._frame_provider is None or not is_camera_question(question):
+            return None, ""
+        if not getattr(type(self._llm_provider), "accepts_images", False):
+            return None, ""
+        try:
+            picture = self._frame_provider()
+        except Exception:
+            logger.warning("Could not take a camera picture", exc_info=True)
+            picture = None
+        if picture is None:
+            return None, ""
+
+        auth = self._auth_controller.get_current() if self._auth_controller else None
+        name, authorized = None, False
+        if auth is not None and auth.is_active and auth.is_authorized:
+            name, authorized = auth.display_name, True
+        else:
+            with self._state_lock:
+                session = self._session_state
+                if session is not None and session.identity_lost_at is None:
+                    name = session.display_name
+        return picture, camera_note(name, authorized, language)
+
     # ------------------------------------------------------------------
     # Authorization Helpers
     # ------------------------------------------------------------------
@@ -920,6 +992,7 @@ class DialogueCoordinator:
                 except Exception:
                     logger.exception("DialogueCoordinator: error unsubscribing %d", sub_id)
             self._subscription_ids.clear()
+            self._memory.clear()
             if self._session_state is not None:
                 self._session_state.reset()
                 self._session_state = None
@@ -1079,6 +1152,7 @@ class DialogueCoordinator:
 
     def revoke_authorization(self) -> None:
         """Explicitly revoke authorization, clear private history, and abort audio."""
+        self._memory.clear()
         with self._state_lock:
             if self._session_state is not None:
                 self._session_state.reset(person_id=None, display_name=None, is_authorized=False)
@@ -1350,7 +1424,14 @@ class DialogueCoordinator:
                     requested_person_id = originating_person_id
 
                 # Retrieve defensive copy of isolated dialogue history before adding this turn
-                history_snapshot = self._session_state.get_turns(now=now)
+                history_snapshot = self._recall(
+                    now, originating_person_id if is_valid_auth else None
+                )
+                # Whether this conversation has already touched someone's private details.
+                earlier_private = any(
+                    turn.metadata.get("is_privileged")
+                    for turn in [*history_snapshot, *self._session_state.get_turns(now=now)]
+                )
 
                 # Record user turn in dialogue history
                 user_turn = DialogueTurn(
@@ -1363,12 +1444,15 @@ class DialogueCoordinator:
 
             # 3. Assemble knowledge context (outside state lock)
             knowledge_context = self._knowledge_service.build_knowledge_context(
-                query=prompt_text,
+                query=retrieval_query(prompt_text, history_snapshot),
                 language=target_lang,
                 auth_session=active_auth,
                 requested_person_id=requested_person_id,
                 tenant_id=effective_tenant_id,
                 robot_id=effective_robot_id,
+            )
+            knowledge_context = with_follow_up_note(
+                knowledge_context, prompt_text, history_snapshot
             )
 
             # Direct deterministic resolution (identity/purpose and direct profile queries)
@@ -1397,6 +1481,12 @@ class DialogueCoordinator:
                         )
                         if direct_response is not None:
                             is_direct_profile_response = True
+
+            picture, seen = self._look(prompt_text, target_lang)
+            if picture is not None:
+                knowledge_context, direct_response = seen, None
+                is_direct_profile_response = False
+            image: dict[str, Any] = {} if picture is None else {"image": picture}
 
             # 4. Generate response via LLMProvider (outside state lock)
             error_code: str | None = None
@@ -1443,8 +1533,8 @@ class DialogueCoordinator:
                     session_id=originating_session_id,
                     person_id=originating_person_id,
                     was_privileged=was_privileged,
-                    is_private=bool(was_privileged and uses_private_facts)
-                    or any(turn.metadata.get("is_privileged") for turn in history_snapshot),
+                    image=image,
+                    is_private=bool(was_privileged and uses_private_facts) or earlier_private,
                 )
 
             if spoken is not None:
@@ -1493,6 +1583,7 @@ class DialogueCoordinator:
                             filtered_context=knowledge_context,
                             language=target_lang,
                             session_history=history_snapshot,
+                            **image,
                         )
                     except TypeError as type_err:
                         if "session_history" in str(type_err):
@@ -1552,9 +1643,7 @@ class DialogueCoordinator:
             # A turn is private only if it was authorized for personal context or its history
             # already holds some. Recognising a face grants neither, so a public answer is
             # still delivered when face tracking starts, ends or changes.
-            is_private_turn = was_privileged or any(
-                turn.metadata.get("is_privileged") for turn in history_snapshot
-            )
+            is_private_turn = was_privileged or earlier_private
             with self._state_lock:
                 # Check 1: Did the session terminate or get replaced?
                 session_alive = (
@@ -1671,9 +1760,7 @@ class DialogueCoordinator:
             # A signed-in visitor's public answer is not private. Only an answer that uses
             # personal information, or builds on earlier personal answers, is stopped when
             # face tracking is lost partway through.
-            speech_is_private = bool(metadata["is_privileged"]) or any(
-                turn.metadata.get("is_privileged") for turn in history_snapshot
-            )
+            speech_is_private = bool(metadata["is_privileged"]) or earlier_private
 
             if should_speak and spoken is None and self._tts_provider is not None:
                 with self._speech_lock:
@@ -1745,6 +1832,14 @@ class DialogueCoordinator:
                     and self._session_state.person_id == originating_person_id
                 ):
                     self._session_state.add_turn(model_turn, now=now)
+                if error_code is None:
+                    self._remember(
+                        prompt_text,
+                        model_turn,
+                        now=now,
+                        person_id=originating_person_id,
+                        private=speech_is_private,
+                    )
                 if interrupted:
                     self._is_active_voice_session = False
                     final_state = "muted" if self._is_microphone_muted else "idle"
@@ -1777,6 +1872,7 @@ class DialogueCoordinator:
         person_id: str | None,
         was_privileged: bool,
         is_private: bool,
+        image: dict[str, Any],
     ) -> tuple[str, str | None] | None:
         """Play the answer sentence by sentence while the model is still writing it.
 
@@ -1823,6 +1919,7 @@ class DialogueCoordinator:
                 filtered_context=knowledge_context,
                 language=language,
                 session_history=history,
+                **image,
             )
 
         def show(piece: str) -> str:
@@ -2202,7 +2299,14 @@ class DialogueCoordinator:
                     active_auth = auth_snapshot
                     requested_person_id = originating_person_id
 
-                history_snapshot = self._session_state.get_turns(now=now)
+                history_snapshot = self._recall(
+                    now, originating_person_id if is_valid_auth else None
+                )
+                # Whether this conversation has already touched someone's private details.
+                earlier_private = any(
+                    turn.metadata.get("is_privileged")
+                    for turn in [*history_snapshot, *self._session_state.get_turns(now=now)]
+                )
 
                 user_turn = DialogueTurn(
                     role="user",
@@ -2225,12 +2329,15 @@ class DialogueCoordinator:
             }
 
             knowledge_context = self._knowledge_service.build_knowledge_context(
-                query=prompt_text,
+                query=retrieval_query(prompt_text, history_snapshot),
                 language=target_lang,
                 auth_session=active_auth,
                 requested_person_id=requested_person_id,
                 tenant_id=effective_tenant_id,
                 robot_id=effective_robot_id,
+            )
+            knowledge_context = with_follow_up_note(
+                knowledge_context, prompt_text, history_snapshot
             )
 
             direct_response = None
@@ -2255,6 +2362,11 @@ class DialogueCoordinator:
                                 language=target_lang,
                             )
                         )
+
+            picture, seen = self._look(prompt_text, target_lang)
+            if picture is not None:
+                knowledge_context, direct_response = seen, None
+            image = {} if picture is None else {"image": picture}
 
             full_response_text = ""
             error_code: str | None = None
@@ -2286,6 +2398,7 @@ class DialogueCoordinator:
                             filtered_context=knowledge_context,
                             language=target_lang,
                             session_history=history_snapshot,
+                            **image,
                         )
                         for token in stream_iter:
                             if token:
@@ -2375,6 +2488,21 @@ class DialogueCoordinator:
                     and self._session_state.person_id == originating_person_id
                 ):
                     self._session_state.add_turn(model_turn, now=now)
+                if not error_code:
+                    self._remember(
+                        prompt_text,
+                        model_turn,
+                        now=now,
+                        person_id=originating_person_id,
+                        private=bool(
+                            was_privileged
+                            and (
+                                "Authorized Person Context:" in knowledge_context
+                                or "অনুমোদিত ব্যক্তির তথ্য:" in knowledge_context
+                            )
+                        )
+                        or earlier_private,
+                    )
                 final_state = (
                     "muted"
                     if self._is_microphone_muted
@@ -2408,8 +2536,7 @@ class DialogueCoordinator:
                         turn_seq,
                         full_response_text,
                         target_lang,
-                        bool(was_privileged)
-                        or any(turn.metadata.get("is_privileged") for turn in history_snapshot),
+                        bool(was_privileged) or earlier_private,
                     ),
                     daemon=True,
                     name="KBCON-StreamTTS",

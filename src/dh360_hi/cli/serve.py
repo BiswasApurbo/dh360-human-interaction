@@ -32,6 +32,21 @@ from dh360_hi.vision.frame import WebcamFrameSource
 logger = logging.getLogger(__name__)
 
 
+def _camera_jpeg(runtime: Any) -> bytes | None:
+    """The newest camera frame as a small JPEG, or None while there is none."""
+    frame = runtime.latest_frame if runtime is not None else None
+    if frame is None:
+        return None
+    import cv2
+
+    picture = frame.image
+    height, width = picture.shape[:2]
+    if width > 640:
+        picture = cv2.resize(picture, (640, height * 640 // width))
+    done, encoded = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return encoded.tobytes() if done else None
+
+
 def register_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Register the 'serve' subcommand and its options."""
     parser = subparsers.add_parser(
@@ -302,6 +317,7 @@ def handle_serve(args: argparse.Namespace) -> int:
             default_language=robot_default_lang,
             shared_capture=shared_capture,
             inactivity_timeout_seconds=float(os.getenv("KBCON_LISTENING_TIMEOUT_SECONDS", "10.0")),
+            frame_provider=lambda: _camera_jpeg(service.runtime),
         )
         dialogue_coord._set_state("idle")
 
