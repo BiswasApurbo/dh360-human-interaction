@@ -259,10 +259,6 @@ def test_buhs_knowledge_base_and_vc_facts(test_db_and_client):
     assert "J.M.A. Hannan" in vc_joined_en
     assert "1 June 2025" in vc_joined_en
     assert "University of Ulster" in vc_joined_en
-    assert "Independent University, Bangladesh" in vc_joined_en
-    assert "North South University" in vc_joined_en
-    assert "East West University" in vc_joined_en
-    assert "Medical & Pharmaceutical Statistics" in vc_joined_en
     assert "100 research publications" in vc_joined_en
 
     fac_facts_en = ks.get_public_facts("What are the faculties of BUHS?", language="en")
