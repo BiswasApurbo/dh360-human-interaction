@@ -568,3 +568,27 @@ def test_a_long_public_question_stays_out_of_the_profile(
         "some more details about him. Also about the robot project and what he used to do."
     )
     assert ks.get_privileged_context("p-apurbo-uuid", auth, "en", query) == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "I want to do my master's. Which university do you recommend, and where is it?",
+        "So my friend asked which department and office handle admission for my studies.",
+        "Can you tell me how many hours my course at your university would take?",
+    ],
+)
+def test_saying_my_about_something_else_keeps_a_question_public(
+    sample_apurbo_context: PersonContextDTO, query: str
+) -> None:
+    person_svc = mock.MagicMock()
+    person_svc.get_person_context.return_value = sample_apurbo_context
+    ks = KnowledgeService(person_service=person_svc)
+    auth = AuthorizationSession(
+        status=AuthorizationStatus.AUTHORIZED,
+        person_id="p-apurbo-uuid",
+        display_name="Apurbo",
+    )
+
+    assert ks.get_privileged_context("p-apurbo-uuid", auth, "en", query) == []
+    assert ks.resolve_structured_profile_inquiry(query, sample_apurbo_context, "en") is None

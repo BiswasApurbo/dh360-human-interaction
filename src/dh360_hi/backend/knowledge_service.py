@@ -361,11 +361,16 @@ PROFILE_FIELD_KEYWORDS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# The words that make a question about the speaker. A bare "I" or "me" does not: "I want to
-# know about the university" and "tell me about the library" ask about something else.
+# A question is about the speaker only when it asks for something their profile holds, or
+# who they are. "My" alone is not enough: "which university for my master's" is public.
 _ABOUT_SELF = re.compile(
-    r"\b(?:my|myself|mine|am i|do i|about me|know me)\b|আমার|আমায়|নিজে|"
-    r"আমি(?! (?:জানতে|চাই))|আমাকে(?! (?:বল|জানা|দাও|দিন))"
+    r"\bmy (?:own )?(?:name|role|position|designation|job|title|post|department|office|room|"
+    r"floor|cabin|seat|working|work hours|hours|schedule|shift|profile|details|information|info|"
+    r"data|contact|phone|email|salary|identity|bio|expertise|research|lab)\b|"
+    r"\bwho am i\b|\bam i (?:in|a|an|the)\b|\bdo i (?:sit|work|belong)\b|"
+    r"\b(?:about|know|recogni[sz]e) me\b|"
+    r"আমার (?:নাম|পদবি|বিভাগ|ডিপার্টমেন্ট|অফিস|রুম|ফ্লোর|কাজ|সময়|সময়|প্রোফাইল|তথ্য|বিস্তারিত|"
+    r"পরিচয়|পরিচয়|সম্পর্কে|ব্যাপারে)|আমি (?:কে|কোন|কোথায়|কোথায়)|আমাকে (?:চেন|চিন)|নিজের"
 )
 
 SELF_REFERENTIAL_TOKENS: frozenset[str] = frozenset(
@@ -1752,13 +1757,19 @@ class KnowledgeService:
                 "নিজেকে",
             )
         )
+        # The whole name: sharing one part of it with someone else is not being asked about.
+        name_words = _tokenize(name, filter_stop_words=True) if name else set()
         is_named = bool(
             name
             and (
-                _tokenize(name, filter_stop_words=True) & raw_query_tokens
+                (name_words and name_words <= raw_query_tokens)
                 or name.lower() in query_text.lower()
             )
         )
+
+        # A long question that is not about the speaker is for the model, however it is worded.
+        if not (_ABOUT_SELF.search(query_text.lower()) or is_named or len(raw_query_tokens) <= 4):
+            return None
 
         # Disallow general/third-party knowledge queries from being intercepted as personal profile
         has_third_party_entity = any(
