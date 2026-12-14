@@ -361,6 +361,8 @@ PROFILE_FIELD_KEYWORDS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+_ASKING_TO_BE_TOLD = re.compile(r"\b(?:tell|give|show|let) me\b|আমাকে (?=বল|জানা|দাও|দিন)")
+
 SELF_REFERENTIAL_TOKENS: frozenset[str] = frozenset(
     {"i", "me", "my", "myself", "am", "আমি", "আমার", "আমায়", "আমাকে", "নিজেকে"}
 )
@@ -1497,7 +1499,11 @@ class KnowledgeService:
         raw_query_tokens = _tokenize(query_text, filter_stop_words=False)
 
         # Self-referential identity inquiry (e.g. "who am i", "my name", "আমি কে", "আমার নাম", "আমার প্রোফাইলের তথ্য")
-        has_self_token = bool(raw_query_tokens & SELF_REFERENTIAL_TOKENS)
+        # "Tell me about the library" asks about the library, not about the person asking.
+        about_self = _ASKING_TO_BE_TOLD.sub(" ", query_text.lower())
+        has_self_token = bool(
+            _tokenize(about_self, filter_stop_words=False) & SELF_REFERENTIAL_TOKENS
+        )
         has_id_token = bool(raw_query_tokens & IDENTITY_QUESTION_TOKENS) or any(
             any(id_kw in t for id_kw in ("প্রোফাইল", "তথ্য", "পরিচয়", "পরিচয়", "profile", "ident"))
             for t in raw_query_tokens

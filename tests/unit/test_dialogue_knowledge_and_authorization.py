@@ -512,3 +512,22 @@ def test_api_logout_endpoints_revoke_authorization() -> None:
         assert resp_post.json()["status"] == "cancelled"
         mock_ctrl.cancel.assert_called_once()
         mock_coord.revoke_authorization.assert_called_once()
+
+
+def test_being_told_about_something_else_does_not_draw_on_the_profile(
+    sample_apurbo_context: PersonContextDTO,
+) -> None:
+    person_svc = mock.MagicMock()
+    person_svc.get_person_context.return_value = sample_apurbo_context
+    ks = KnowledgeService(person_service=person_svc)
+    auth = AuthorizationSession(
+        status=AuthorizationStatus.AUTHORIZED,
+        person_id="p-apurbo-uuid",
+        display_name="Apurbo",
+    )
+
+    def facts(query: str) -> list[str]:
+        return ks.get_privileged_context("p-apurbo-uuid", auth, "en", query)
+
+    assert facts("Tell me about the vice chancellor") == []
+    assert facts("Tell me about my profile")

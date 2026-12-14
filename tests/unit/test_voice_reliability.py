@@ -902,3 +902,23 @@ def test_wake_word_on_the_chosen_microphone_reaches_the_coordinator_and_listens(
         assert coord.current_state == "listening"
     finally:
         coord.close()
+
+
+def test_signed_in_visitor_who_walks_away_still_hears_a_public_answer(registry) -> None:
+    llm = FakeLLM()
+    tts = FakeTTS()
+    coord = _coordinator(FakeSTT([]), tts, llm)
+    _authorized_visitor(coord)
+    write = llm.generate_response
+
+    def walk_away_while_writing(*args, **kwargs):
+        coord._auth_controller = SimpleNamespace(get_current=lambda: None)
+        coord._on_session_ended(SimpleNamespace(session_id="signed-in"))
+        return write(*args, **kwargs)
+
+    llm.generate_response = walk_away_while_writing  # type: ignore[method-assign]
+    turn = coord.handle_turn(user_text="What is a robot?", blocking_tts=True)
+
+    assert turn.metadata.get("error") is None
+    assert tts.spoken == [(turn.text, "bn")]
+    coord.close()

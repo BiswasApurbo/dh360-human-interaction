@@ -156,3 +156,24 @@ def test_a_camera_question_is_also_prepared_early_with_the_picture() -> None:
     finally:
         del type(writer).accepts_images
         coordinator.close()
+
+
+def test_a_public_answer_being_spoken_continues_after_a_signed_in_visitor_leaves() -> None:
+    coordinator, writer, voice, _ears = _listening()
+    present = MagicMock(is_active=True, is_authorized=True, person_id="p-1", display_name="Visitor")
+    controller = MagicMock()
+    controller.get_current.return_value = present
+    coordinator._auth_controller = controller
+
+    def stream(prompt, **_kwargs):
+        yield "Drink plenty of water. "
+        controller.get_current.return_value = None
+        yield "Then rest."
+
+    writer.generate_response_stream = stream  # type: ignore[method-assign]
+    turn = coordinator.handle_turn(
+        user_text="I have a fever", language="en", speak_response=True, blocking_tts=True
+    )
+    assert voice.spoken == ["Drink plenty of water.", "Then rest."]
+    assert turn.metadata.get("error") is None
+    coordinator.close()

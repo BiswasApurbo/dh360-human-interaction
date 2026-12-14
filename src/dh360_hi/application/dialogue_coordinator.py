@@ -1507,6 +1507,18 @@ class DialogueCoordinator:
                 or getattr(self._llm_provider, "_generator_fn", None) is not None
             )
 
+            # Private means the model was given somebody's own facts, or the conversation
+            # already holds some. Being signed in does not make a public answer private.
+            uses_private_facts = is_direct_profile_response or (
+                requested_person_id is not None
+                and active_auth is not None
+                and (
+                    "Authorized Person Context:" in knowledge_context
+                    or "অনুমোদিত ব্যক্তির তথ্য:" in knowledge_context
+                )
+            )
+            is_private_turn = bool(was_privileged and uses_private_facts) or earlier_private
+
             # Speak each sentence as soon as it is written, instead of after the whole
             # answer. Anything that cannot be handled this way takes the path below.
             spoken: tuple[str, str | None] | None = None
@@ -1521,14 +1533,6 @@ class DialogueCoordinator:
                     or callable(getattr(type(self._llm_provider), "generate_response_stream", None))
                 )
             ):
-                uses_private_facts = is_direct_profile_response or (
-                    requested_person_id is not None
-                    and active_auth is not None
-                    and (
-                        "Authorized Person Context:" in knowledge_context
-                        or "অনুমোদিত ব্যক্তির তথ্য:" in knowledge_context
-                    )
-                )
                 spoken = self._speak_while_writing(
                     turn_id=turn_id,
                     turn_seq=turn_seq,
@@ -1541,7 +1545,7 @@ class DialogueCoordinator:
                     person_id=originating_person_id,
                     was_privileged=was_privileged,
                     image=image,
-                    is_private=bool(was_privileged and uses_private_facts) or earlier_private,
+                    is_private=is_private_turn,
                 )
 
             if spoken is not None:
@@ -1647,10 +1651,8 @@ class DialogueCoordinator:
                 )
 
             # 5. Revalidate after LLM generation before TTS / committing (Fix F-01 & Fix F-02)
-            # A turn is private only if it was authorized for personal context or its history
-            # already holds some. Recognising a face grants neither, so a public answer is
-            # still delivered when face tracking starts, ends or changes.
-            is_private_turn = was_privileged or earlier_private
+            # A public answer is still delivered when face tracking starts, ends or changes,
+            # including to someone who is signed in.
             with self._state_lock:
                 # Check 1: Did the session terminate or get replaced?
                 session_alive = (
@@ -1696,7 +1698,7 @@ class DialogueCoordinator:
                     )
 
                 # Check 3: If turn received privileged context, revalidate authorization freshness
-                if was_privileged:
+                if was_privileged and is_private_turn:
                     fresh_auth = (
                         self._auth_controller.get_current()
                         if self._auth_controller is not None
@@ -1901,7 +1903,7 @@ class DialogueCoordinator:
                 )
                 if is_private and not same:
                     return False
-            if not was_privileged:
+            if not was_privileged or not is_private:
                 return True
             fresh = self._auth_controller.get_current() if self._auth_controller else None
             return bool(
