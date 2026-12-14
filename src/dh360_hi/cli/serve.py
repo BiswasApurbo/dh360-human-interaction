@@ -299,6 +299,7 @@ def handle_serve(args: argparse.Namespace) -> int:
             stt_provider = ElivaSonioxAdapter(
                 api_key=soniox_key or os.getenv("SONIOX_API_KEY"),
                 shared_capture=shared_capture,
+                terms_fn=knowledge_svc.speech_terms,
             )
             tts_provider = ElivaGoogleTTSAdapter(
                 credentials_json=gtts_json or os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON"),

@@ -186,3 +186,14 @@ def test_questions_about_others_do_not_get_the_robots_introduction(question: str
 @pytest.mark.parametrize("question", ["Who are you?", "তুমি কে?", "What is your purpose?"])
 def test_questions_about_the_robot_still_get_it(question: str) -> None:
     assert KnowledgeService().resolve_direct_kbcon_inquiry(question, "en") is not None
+
+
+def test_recognition_is_told_the_names_in_the_public_facts() -> None:
+    from dh360_hi.integrations.eliva import soniox
+
+    terms = KnowledgeService().speech_terms()
+    assert "KB" in terms and len(terms) == len(set(terms))
+    assert sum(map(len, terms)) <= 2500
+
+    config = soniox.make_soniox_config(api_key="test")
+    assert config["model"] == "stt-rt-v6" and config["language_hints_strict"] is True

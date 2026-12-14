@@ -55,8 +55,10 @@ CHUNK_MS = 30
 MIC_CHUNK_SAMPLES = int(MIC_SAMPLE_RATE * CHUNK_MS / 1000)
 OUT_CHUNK_SAMPLES = int(TARGET_SAMPLE_RATE * CHUNK_MS / 1000)
 
-SONIOX_MODEL = "stt-rt-v3"
+SONIOX_MODEL = "stt-rt-v6"
 LANGUAGE_HINTS = ["bn", "en"]
+# Names the recogniser would otherwise hear as more common words ("BUHS" as "the U.S.").
+CONTEXT_TERMS: list[str] = []
 ENABLE_ENDPOINT_DETECTION = True
 
 # End-of-utterance rules. All are measured from the last *new* words, so a pause between
@@ -114,6 +116,12 @@ def make_soniox_config(api_key: str | None = None):
         "num_channels": MIC_CHANNELS,
         "enable_endpoint_detection": ENABLE_ENDPOINT_DETECTION,
         "language_hints": LANGUAGE_HINTS,
+        # The robot is only spoken to in Bangla or English.
+        "language_hints_strict": True,
+        "context": {
+            "general": [{"key": "location", "value": "Dhaka, Bangladesh"}],
+            "terms": CONTEXT_TERMS,
+        },
     }
 
 

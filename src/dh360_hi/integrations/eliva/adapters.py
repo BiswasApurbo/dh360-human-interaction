@@ -1122,6 +1122,7 @@ class ElivaSonioxAdapter(STTProvider):
         listen_fn: Callable[..., str] | None = None,
         hold_fn: Callable[[], None] | None = None,
         release_fn: Callable[[], None] | None = None,
+        terms_fn: Callable[[], list[str]] | None = None,
         is_held_fn: Callable[[], bool] | None = None,
         shared_capture: Any | None = None,
     ) -> None:
@@ -1132,6 +1133,7 @@ class ElivaSonioxAdapter(STTProvider):
         self._listen_fn = listen_fn
         self._hold_fn = hold_fn
         self._release_fn = release_fn
+        self._terms_fn = terms_fn
         self._is_held_fn = is_held_fn
         self._shared_capture = shared_capture
         # Called when the recogniser first marks a sentence as finished.
@@ -1305,6 +1307,11 @@ class ElivaSonioxAdapter(STTProvider):
             # Configure language hint and active API key
             soniox.SONIOX_API_KEY = api_key
             soniox.LANGUAGE_HINTS = soniox.language_hints_for(language_hint)
+            try:
+                soniox.CONTEXT_TERMS = self._terms_fn() if self._terms_fn else []
+            except Exception:
+                logger.warning("ElivaSonioxAdapter: could not list names", exc_info=True)
+                soniox.CONTEXT_TERMS = []
 
             if self._shared_capture is not None:
                 audio_queue = self._shared_capture.begin_active_session()

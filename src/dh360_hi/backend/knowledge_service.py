@@ -464,6 +464,14 @@ _ASKS_WHO_YOU_ARE = re.compile(
 )
 
 
+_NAMED_PERSON = re.compile(
+    r"(?:Professor|Prof\.|Dr\.?|Mr\.|Mrs\.|Ms\.)[ ]+(?:(?:Dr|Md|Mrs|Mr)\.?[ ]+)*"
+    r"((?:[A-Z][\w.'-]*[ ]?){1,4})"
+)
+_ASKED_ABOUT = re.compile(r"^Who is ((?:[A-Z][\w.'-]*[ ]?){2,6})\s*\?")
+_ABBREVIATION = re.compile(r"\b[A-Z]{3,6}\b")
+
+
 class KnowledgeService:
     """Service mediating access to public facts and authorized person context."""
 
@@ -1307,6 +1315,58 @@ class KnowledgeService:
     def public_facts_count(self) -> int:
         """Return the number of loaded public facts."""
         return len(self._public_facts)
+
+    def speech_terms(self) -> list[str]:
+        """Names from the public facts, to help speech recognition spell them.
+
+        Only public facts are used: registered people's names are never sent.
+        """
+        texts: list[str] = []
+        for fact in self._public_facts:
+            if self._active_mode_id and fact.mode_id not in (
+                None,
+                "",
+                "general",
+                self._active_mode_id,
+            ):
+                continue
+            texts += [fact.question_en, fact.answer_en, fact.question_bn, fact.answer_bn]
+
+        from dh360_hi.backend.institution_profiles import (
+            BUILTIN_KNOWLEDGE_ITEMS,
+            BUILTIN_MODE_MAP,
+        )
+
+        # The built-in profile names the institution's leaders even when the robot's own
+        # facts do not.
+        mode = BUILTIN_MODE_MAP.get(self._active_mode_id or "")
+        if mode is not None:
+            texts += [
+                text
+                for item in BUILTIN_KNOWLEDGE_ITEMS
+                if item.mode_id == mode.mode_id
+                for text in (item.question_en, item.answer_en)
+            ]
+
+        terms = ["KB", "KBCON", "কেবিকন"]
+        if self._institution_name:
+            terms.append(self._institution_name)
+        if mode is not None and mode.short_name:
+            terms.append(mode.short_name)
+        for text in texts:
+            terms += _ASKED_ABOUT.findall(text or "")
+            terms += _NAMED_PERSON.findall(text or "")
+            terms += _ABBREVIATION.findall(text or "")
+
+        chosen: list[str] = []
+        size = 0
+        for term in dict.fromkeys(t.strip(" .") for t in terms):
+            # Well inside the service's limit; a longer request is refused outright.
+            if size + len(term) > 2500:
+                break
+            chosen.append(term)
+            size += len(term)
+        return chosen
 
     def get_public_facts(
         self,
