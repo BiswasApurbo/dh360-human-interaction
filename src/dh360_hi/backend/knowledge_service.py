@@ -1630,6 +1630,11 @@ class KnowledgeService:
             )
             facts.append(f"{label}: {not_rec}")
 
+        # Profile fields belong to questions about this person. A word shared with a field
+        # ("university") must not turn a public question into a private one.
+        if not (has_self_token or is_identity_query or meaningful_query_tokens & name_tokens):
+            facts, include_name = [], False
+
         # 4. Filter personal Q&A pairs with meaningful token overlap (stop words excluded)
         matched_qas: list[tuple[int, Any]] = []
         if meaningful_query_tokens:

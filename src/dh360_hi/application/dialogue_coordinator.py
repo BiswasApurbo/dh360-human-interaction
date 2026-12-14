@@ -492,7 +492,7 @@ class DialogueCoordinator:
             return ""
         # Regex matching common wake word transcriptions at the start of an utterance
         cleaned = re.sub(
-            r"^(?:(?:hey|hi|hello|ok|okay|হে|হ্যালো|ওকে)\s+)?(?:k\s*b|kb|kay\s*bee|কেবি|কে\s*বি)(?:[\s,!?:.-]+|$)",
+            r"^(?:(?:hey|hi|hello|ok|okay|হে|হাই|এই|হ্যালো|ওকে)\s+)?(?:k\s*b|kb|kay\s*bee|কেবি|কে\s*বি)(?:[\s,!?:.-]+|$)",
             "",
             text.strip(),
             flags=re.IGNORECASE,

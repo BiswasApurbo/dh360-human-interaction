@@ -531,3 +531,22 @@ def test_being_told_about_something_else_does_not_draw_on_the_profile(
 
     assert facts("Tell me about the vice chancellor") == []
     assert facts("Tell me about my profile")
+
+
+def test_a_word_shared_with_a_profile_field_does_not_make_a_question_private(
+    sample_apurbo_context: PersonContextDTO,
+) -> None:
+    person_svc = mock.MagicMock()
+    person_svc.get_person_context.return_value = sample_apurbo_context
+    ks = KnowledgeService(person_service=person_svc)
+    auth = AuthorizationSession(
+        status=AuthorizationStatus.AUTHORIZED,
+        person_id="p-apurbo-uuid",
+        display_name="Apurbo",
+    )
+
+    def facts(query: str) -> list[str]:
+        return ks.get_privileged_context("p-apurbo-uuid", auth, "en", query)
+
+    assert facts("Who leads your robotics lab?") == []
+    assert facts("Where is my lab?")
