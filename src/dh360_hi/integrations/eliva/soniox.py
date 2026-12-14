@@ -64,7 +64,7 @@ ENABLE_ENDPOINT_DETECTION = True
 # End-of-utterance rules. All are measured from the last *new* words, so a pause between
 # sentences does not end a question while the speaker carries on.
 POST_SPEECH_TIMEOUT_SECONDS = 2.0  # quiet with no endpoint from Soniox
-ENDPOINT_GRACE_SECONDS = 1.5  # quiet after a Soniox <end>, allowing another sentence
+ENDPOINT_GRACE_SECONDS = 1.2  # quiet after a Soniox <end>, allowing another sentence
 # Safety bound for a stuck stream only. Normal utterances end through the rules above.
 MAX_UTTERANCE_SECONDS = 120.0
 

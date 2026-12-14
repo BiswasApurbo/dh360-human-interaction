@@ -602,9 +602,13 @@ class DialogueCoordinator:
             robot = RobotRegistry.get_instance().get_active_robot()
             # The same words and language the voice loop will hand to the turn.
             prompt = self._strip_wake_phrase(prompt)
-            if not prompt or (self._frame_provider and is_camera_question(prompt)):
+            if not prompt:
                 return
             language = _requested_language(prompt, self._robot_language())
+            # A question about what the robot sees gets its picture now, so it waits no
+            # longer than any other question.
+            picture, seen = self._look(prompt, language)
+            image: dict[str, Any] = {} if picture is None else {"image": picture}
             direct = self._knowledge_service.resolve_direct_kbcon_inquiry(prompt, language=language)
             context = self._knowledge_service.build_knowledge_context(
                 query=retrieval_query(prompt, history),
@@ -615,6 +619,8 @@ class DialogueCoordinator:
                 robot_id=robot.robot_id if robot else None,
             )
             context = with_follow_up_note(context, prompt, history)
+            if picture is not None:
+                context, direct = seen, None
 
             def write() -> Iterator[str]:
                 if direct is not None:
@@ -625,6 +631,7 @@ class DialogueCoordinator:
                     filtered_context=context,
                     language=language,
                     session_history=history,
+                    **image,
                 )
 
             def prepare_first(text: str) -> bool:

@@ -132,3 +132,27 @@ def test_a_failed_draft_reports_its_error_to_the_turn() -> None:
         assert str(exc) == "no network"
     else:
         raise AssertionError("expected the error")
+
+
+def test_a_camera_question_is_also_prepared_early_with_the_picture() -> None:
+    coordinator, writer, voice, ears = _listening()
+    coordinator._frame_provider = lambda: b"jpeg"
+    type(writer).accepts_images = True
+    sent: list[bytes | None] = []
+
+    def stream(prompt, image=None, **_kwargs):
+        sent.append(image)
+        yield "I can see a hand. "
+
+    writer.generate_response_stream = stream  # type: ignore[method-assign]
+    try:
+        ears.on_sentence_end("What can you see")
+        _wait_for(lambda: voice.prepared == ["I can see a hand."])
+        coordinator.handle_turn(
+            user_text="What can you see", language="en", speak_response=True, blocking_tts=True
+        )
+        assert sent == [b"jpeg"]
+        assert voice.spoken == ["I can see a hand."]
+    finally:
+        del type(writer).accepts_images
+        coordinator.close()
