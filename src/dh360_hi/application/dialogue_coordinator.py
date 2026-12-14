@@ -53,6 +53,7 @@ from dh360_hi.application.conversation import (
     ConversationMemory,
     camera_note,
     is_camera_question,
+    may_refer_back,
     retrieval_query,
     with_follow_up_note,
 )
@@ -1517,6 +1518,13 @@ class DialogueCoordinator:
                     or "অনুমোদিত ব্যক্তির তথ্য:" in knowledge_context
                 )
             )
+            if not uses_private_facts and not may_refer_back(prompt_text):
+                # A new public question is answered without the earlier private exchanges,
+                # so nothing private can be in the answer and it need not be cut short.
+                history_snapshot = [
+                    turn for turn in history_snapshot if not turn.metadata.get("is_privileged")
+                ]
+                earlier_private = False
             is_private_turn = bool(was_privileged and uses_private_facts) or earlier_private
 
             # Speak each sentence as soon as it is written, instead of after the whole

@@ -151,6 +151,17 @@ _FILLER = _REFERS_BACK | frozenset(  # noqa: SIM905
 )
 
 
+_POINTS_BACK = re.compile(
+    r"\b(again|repeat|that|it|its|those|these|previous|earlier|before|same)\b|"
+    r"আবার|ওটা|সেটা|ওখানে|সেখানে|আগের"
+)
+
+
+def may_refer_back(text: str) -> bool:
+    """Whether the question could need anything said before. Errs towards yes."""
+    return is_follow_up(text) or bool(_POINTS_BACK.search(text.lower()))
+
+
 def is_follow_up(text: str) -> bool:
     """Whether the question only makes sense with the one before it."""
     return bool(_REFERS_BACK.intersection(_words(text)) or _ASKS_FOR_MORE.search(text.lower()))

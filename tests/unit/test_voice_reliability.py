@@ -922,3 +922,29 @@ def test_signed_in_visitor_who_walks_away_still_hears_a_public_answer(registry) 
     assert turn.metadata.get("error") is None
     assert tts.spoken == [(turn.text, "bn")]
     coord.close()
+
+
+def test_a_new_public_question_after_a_private_one_is_not_private(registry) -> None:
+    from dh360_hi.contracts.dialogue import DialogueTurn
+
+    llm = FakeLLM()
+    tts = FakeTTS()
+    coord = _coordinator(FakeSTT([]), tts, llm)
+    _authorized_visitor(coord)
+    seen: list[bool] = []
+    tts.during_speak = lambda: seen.append(coord._speaking_is_private)
+    coord._memory.record(
+        DialogueTurn(
+            role="user",
+            text="What is my room?",
+            language="en",
+            metadata={"is_privileged": True},
+        ),
+        DialogueTurn(role="model", text="Room 1.", language="en", metadata={"is_privileged": True}),
+        now=time.monotonic(),
+        person_id="p-1",
+        private_owner="p-1",
+    )
+    coord.handle_turn(user_text="What is a robot?", blocking_tts=True)
+    assert seen == [False]
+    coord.close()

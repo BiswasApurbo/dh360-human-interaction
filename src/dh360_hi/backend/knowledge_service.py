@@ -361,7 +361,12 @@ PROFILE_FIELD_KEYWORDS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-_ASKING_TO_BE_TOLD = re.compile(r"\b(?:tell|give|show|let) me\b|আমাকে (?=বল|জানা|দাও|দিন)")
+# The words that make a question about the speaker. A bare "I" or "me" does not: "I want to
+# know about the university" and "tell me about the library" ask about something else.
+_ABOUT_SELF = re.compile(
+    r"\b(?:my|myself|mine|am i|do i|about me|know me)\b|আমার|আমায়|নিজে|"
+    r"আমি(?! (?:জানতে|চাই))|আমাকে(?! (?:বল|জানা|দাও|দিন))"
+)
 
 SELF_REFERENTIAL_TOKENS: frozenset[str] = frozenset(
     {"i", "me", "my", "myself", "am", "আমি", "আমার", "আমায়", "আমাকে", "নিজেকে"}
@@ -1499,11 +1504,7 @@ class KnowledgeService:
         raw_query_tokens = _tokenize(query_text, filter_stop_words=False)
 
         # Self-referential identity inquiry (e.g. "who am i", "my name", "আমি কে", "আমার নাম", "আমার প্রোফাইলের তথ্য")
-        # "Tell me about the library" asks about the library, not about the person asking.
-        about_self = _ASKING_TO_BE_TOLD.sub(" ", query_text.lower())
-        has_self_token = bool(
-            _tokenize(about_self, filter_stop_words=False) & SELF_REFERENTIAL_TOKENS
-        )
+        has_self_token = bool(_ABOUT_SELF.search(query_text.lower()))
         has_id_token = bool(raw_query_tokens & IDENTITY_QUESTION_TOKENS) or any(
             any(id_kw in t for id_kw in ("প্রোফাইল", "তথ্য", "পরিচয়", "পরিচয়", "profile", "ident"))
             for t in raw_query_tokens
@@ -1515,8 +1516,10 @@ class KnowledgeService:
 
         # Named identity inquiry about the authorized person
         # (e.g. "who is Apurbo", "tell me about Apurbo", "Apurbo কে")
+        # The whole name: sharing one part of it with someone else is not being asked about.
+        names_speaker = bool(name_tokens) and name_tokens <= meaningful_query_tokens
         is_named_identity_query = bool(
-            meaningful_query_tokens & name_tokens
+            names_speaker
             and (
                 raw_query_tokens & IDENTITY_QUESTION_TOKENS
                 or any(
@@ -1632,7 +1635,8 @@ class KnowledgeService:
 
         # Profile fields belong to questions about this person. A word shared with a field
         # ("university") must not turn a public question into a private one.
-        if not (has_self_token or is_identity_query or meaningful_query_tokens & name_tokens):
+        about_speaker = has_self_token or is_identity_query or names_speaker
+        if not about_speaker:
             facts, include_name = [], False
 
         # 4. Filter personal Q&A pairs with meaningful token overlap (stop words excluded)
@@ -1643,6 +1647,12 @@ class KnowledgeService:
                     qa.answer, filter_stop_words=True
                 )
                 score = len(meaningful_query_tokens & qa_tokens)
+                if not about_speaker:
+                    # A question not about the speaker must be asking this very question.
+                    asked = _tokenize(qa.question, filter_stop_words=True)
+                    shared = len(meaningful_query_tokens & asked)
+                    if shared < 2 or shared < 0.6 * len(asked):
+                        continue
                 if score > 0:
                     matched_qas.append((score, qa))
 
