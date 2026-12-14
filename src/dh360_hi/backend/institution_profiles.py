@@ -274,11 +274,11 @@ BUHS_ITEMS: list[dict[str, str]] = [
     {
         "id": "buhs-05",
         "q_en": "How many students and employees are at BUHS?",
-        "a_en": "BUHS has about 1,500 to 2,500 students. The number of employees is not published.",
+        "a_en": "BUHS has about 1,500 to 2,500 students. Staff figures are not published.",
         "q_bn": "বিইউএইচএস-এ শিক্ষার্থীর সংখ্যা ও মোট কর্মীর সংখ্যা কত?",
         "a_bn": "বিইউএইচএস-এ আনুমানিক ১,৫০০ থেকে ২,৫০০ শিক্ষার্থী রয়েছে। কর্মচারীর সংখ্যা প্রকাশিত নয়।",
         "category": "statistics",
-        "updated_at": "2026-12-14T00:00:00Z",
+        "updated_at": "2026-12-14T01:00:00Z",
     },
     {
         "id": "buhs-06",
