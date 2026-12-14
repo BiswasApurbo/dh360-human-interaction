@@ -221,10 +221,11 @@ class WebcamFrameSource(FrameSource):
             cap.release()
             return None
 
-        # On Linux V4L2 systems, disable dynamic exposure framerate throttling to sustain full FPS
-        # and optimize sensor anti-flicker integration interval (power_line_frequency=2 unlocks 17+ FPS)
+        # On Linux V4L2 systems, disable dynamic exposure framerate throttling to sustain full FPS.
+        # Anti-flicker must match the 50 Hz mains here (1). At 60 Hz (2) the robot's camera
+        # often sends no pictures at all, for minutes after power-on.
         if sys.platform.startswith("linux"):
-            for ctrl_opt in ("exposure_dynamic_framerate=0", "power_line_frequency=2"):
+            for ctrl_opt in ("exposure_dynamic_framerate=0", "power_line_frequency=1"):
                 try:
                     subprocess.run(
                         [
