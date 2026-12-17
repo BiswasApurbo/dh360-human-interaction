@@ -124,6 +124,18 @@ def _take_sentence(text: str) -> tuple[str, str] | None:
     return None
 
 
+# Spoken for a human touch, but clutter on the screen.
+_HESITATION = re.compile(r"(?<![\w'ঀ-৿-])(?:hm+|um+|uh+|হুম+|উম+)(?![\w'ঀ-৿-])[,.…!]*\s*", re.I)
+
+
+def _screen_text(spoken: str) -> str:
+    """The answer as shown, without the hesitations."""
+    shown, found = _HESITATION.subn("", spoken)
+    if not found or not shown:
+        return spoken if not found else ""
+    return shown[0].upper() + shown[1:]
+
+
 def _requested_language(text: str, default: SupportedLanguage) -> SupportedLanguage:
     """The language the question asks to be answered in, or ``default``."""
     text_lower = text.lower()
@@ -424,7 +436,7 @@ class DialogueCoordinator:
                 return False
             self._turn_status = status
             if response is not None:
-                self._last_robot_response = response
+                self._last_robot_response = _screen_text(response)
             self._revision += 1
             return True
 

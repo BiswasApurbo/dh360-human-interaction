@@ -94,6 +94,18 @@ def build_kbcon_system_instruction(
             "    - Keep names, abbreviations, technical terms, web and email addresses as they are normally written."
         )
 
+    hesitation = '"Hmm," or "Um,"' if target_language == "en" else '"হুম,"'
+    lang_control_section += (
+        "\n\nSPOKEN TONE\n"
+        "    - Your answers are spoken aloud. Sound warm and human: react briefly and sincerely to "
+        "what the person shares, pleased about good news and gentle about worries or illness.\n"
+        "    - Only when a question needs some thought, such as advice, a recommendation or a "
+        f"personal matter, you may begin with one small hesitation such as {hesitation}. "
+        "Use at most one in an answer, and none in most answers.\n"
+        "    - Never hesitate on plain facts, names, numbers, directions, emergencies or serious "
+        "medical concerns. A reaction adds no more than one short sentence."
+    )
+
     def scripted(bangla: str, english: str) -> str:
         """The fixed reply in the configured language only."""
         return f'reply: "{english}"' if target_language == "en" else f'reply: "{bangla}"'

@@ -177,3 +177,21 @@ def test_a_public_answer_being_spoken_continues_after_a_signed_in_visitor_leaves
     assert voice.spoken == ["Drink plenty of water.", "Then rest."]
     assert turn.metadata.get("error") is None
     coordinator.close()
+
+
+def test_hesitations_are_spoken_but_not_shown() -> None:
+    coordinator, writer, voice, _ears = _listening()
+
+    def stream(prompt, **_kwargs):
+        yield "Hmm, it depends on your subject. "
+        yield "The umbrella course is, um, popular."
+
+    writer.generate_response_stream = stream  # type: ignore[method-assign]
+    coordinator.handle_turn(
+        user_text="What should I study", language="en", speak_response=True, blocking_tts=True
+    )
+    assert voice.spoken[0].startswith("Hmm,")
+    assert coordinator.display_snapshot()["last_robot_response"] == (
+        "It depends on your subject. The umbrella course is, popular."
+    )
+    coordinator.close()
