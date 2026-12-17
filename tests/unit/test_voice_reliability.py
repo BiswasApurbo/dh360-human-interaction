@@ -416,9 +416,9 @@ def test_language_change_alone_refreshes_the_model_instruction(registry) -> None
         coord.close()
 
 
-@pytest.mark.parametrize("configured, other", [("bn", "en"), ("en", "bn")])
-def test_speech_recognition_accepts_both_languages(configured, other) -> None:
-    assert soniox.language_hints_for(configured) == [configured, other]
+@pytest.mark.parametrize("configured, heard", [("bn", ["bn", "en"]), ("en", ["en"])])
+def test_speech_recognition_listens_for_the_robots_languages(configured, heard) -> None:
+    assert soniox.language_hints_for(configured) == heard
 
 
 # --- Speech output -----------------------------------------------------------

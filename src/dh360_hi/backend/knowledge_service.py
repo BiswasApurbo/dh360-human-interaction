@@ -1360,7 +1360,8 @@ class KnowledgeService:
                 for text in (item.question_en, item.answer_en)
             ]
 
-        terms = ["KB", "KBCON", "কেবিকন"]
+        # Titles that are otherwise heard as similar words ("voice control").
+        terms = ["KB", "KBCON", "কেবিকন", "Vice Chancellor", "Pro Vice Chancellor", "Registrar"]
         if self._institution_name:
             terms.append(self._institution_name)
         if mode is not None and mode.short_name:

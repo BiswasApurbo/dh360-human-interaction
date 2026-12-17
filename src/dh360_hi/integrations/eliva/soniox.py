@@ -70,8 +70,12 @@ MAX_UTTERANCE_SECONDS = 120.0
 
 
 def language_hints_for(language: str) -> list[str]:
-    """Hint both supported languages, with the robot's configured language first."""
-    return ["en", "bn"] if language == "en" else ["bn", "en"]
+    """The languages to listen for. The hints are strict.
+
+    An English robot listens for English only, or spoken English is sometimes written in
+    Bangla. A Bangla robot also takes English, which Bangla speakers mix in.
+    """
+    return ["en"] if language == "en" else ["bn", "en"]
 
 
 def no_speech_timeout_seconds() -> float:
