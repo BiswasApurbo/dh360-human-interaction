@@ -233,3 +233,67 @@ def camera_note(name: str | None, authorized: bool, language: str) -> str:
         )
     lines.append("Write the name in Bangla letters." if language == "bn" else "Answer in English.")
     return "\n".join(lines)
+
+
+VISITOR_SECONDS = 1800.0
+
+
+class RecentVisitors:
+    """Who the robot has recognised lately: names and times only, never what was said."""
+
+    def __init__(self, seconds: float = VISITOR_SECONDS) -> None:
+        self._seconds = seconds
+        self._lock = threading.Lock()
+        self._seen: dict[str, tuple[str, float]] = {}
+
+    def see(self, person_id: str | None, name: str | None, now: float) -> None:
+        if person_id and name:
+            with self._lock:
+                self._seen[person_id] = (name, now)
+
+    def others(self, person_id: str, now: float) -> list[tuple[str, int]]:
+        """Up to three other people, latest first, with the minutes since each was seen."""
+        with self._lock:
+            found = sorted(
+                (
+                    (when, name)
+                    for other, (name, when) in self._seen.items()
+                    if other != person_id and now - when <= self._seconds
+                ),
+                reverse=True,
+            )
+        return [(name, int((now - when) // 60)) for when, name in found[:3]]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._seen.clear()
+
+
+_EARLIER_VISITOR = re.compile(
+    r"\b(who|whom|name|person|someone|somebody|man|woman)\b.*"
+    r"\b(before|earlier|ago|previous|previously|just now)\b|"
+    r"\b(before|earlier|ago|previous|previously)\b.*\b(who|name|person|someone|somebody)\b|"
+    r"\b(previous|last|other) (person|visitor|user|one)\b|\bwho else\b|"
+    r"(আগে|একটু আগে|কিছুক্ষণ আগে).*(কে |কার|নাম|ব্যক্তি|লোক|জন)|আগের (জন|ব্যক্তি|লোক)"
+)
+
+
+def is_earlier_visitor_question(text: str) -> bool:
+    """Whether the question asks about somebody who was here before."""
+    return bool(_EARLIER_VISITOR.search(" ".join(_words(text))))
+
+
+def visitor_note(others: list[tuple[str, int]]) -> str:
+    """What the model is told when asked who was here before."""
+    if others:
+        seen = "; ".join(
+            f"{name} ({'just now' if minutes < 1 else f'about {minutes} minutes ago'})"
+            for name, minutes in others
+        )
+        known = f"Before this person, face recognition saw: {seen}."
+    else:
+        known = "Face recognition has not seen anyone else in the last half hour."
+    return (
+        f"[EARLIER VISITORS]: {known} If asked who was here earlier, answer from this. "
+        "Give names only; what they talked about is private and you do not repeat it."
+    )

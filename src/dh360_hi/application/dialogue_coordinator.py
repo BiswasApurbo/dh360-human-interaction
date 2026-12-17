@@ -51,10 +51,13 @@ from typing import TYPE_CHECKING, Any
 from dh360_hi.application.answer_draft import AnswerDraft
 from dh360_hi.application.conversation import (
     ConversationMemory,
+    RecentVisitors,
     camera_note,
     is_camera_question,
+    is_earlier_visitor_question,
     may_refer_back,
     retrieval_query,
+    visitor_note,
     with_follow_up_note,
 )
 from dh360_hi.contracts.dialogue import (
@@ -234,6 +237,7 @@ class DialogueCoordinator:
         self._session_state: DialogueSessionState | None = None
         # Outlives the face session, which ends whenever the speaker looks away.
         self._memory = ConversationMemory()
+        self._visitors = RecentVisitors()
         # Returns the current camera picture as a JPEG, for questions about what it sees.
         self._frame_provider = frame_provider
         self._subscription_ids: list[int] = []
@@ -934,7 +938,11 @@ class DialogueCoordinator:
 
     def _look(self, question: str, language: SupportedLanguage) -> tuple[bytes | None, str]:
         """The camera picture and who is in it, when the question needs them."""
-        if self._frame_provider is None or not is_camera_question(question):
+        if (
+            self._frame_provider is None
+            or not is_camera_question(question)
+            or is_earlier_visitor_question(question)
+        ):
             return None, ""
         if not getattr(type(self._llm_provider), "accepts_images", False):
             return None, ""
@@ -1013,6 +1021,7 @@ class DialogueCoordinator:
                     logger.exception("DialogueCoordinator: error unsubscribing %d", sub_id)
             self._subscription_ids.clear()
             self._memory.clear()
+            self._visitors.clear()
             if self._session_state is not None:
                 self._session_state.reset()
                 self._session_state = None
@@ -1035,6 +1044,7 @@ class DialogueCoordinator:
                 is_authorized=is_valid_auth,
                 grace_period_seconds=self._grace_period_seconds,
             )
+            self._visitors.see(event.person_id, event.display_name, time.monotonic())
             logger.debug(
                 "DialogueCoordinator: initialized session %s (person: %s, authorized: %s)",
                 event.session_id,
@@ -1077,6 +1087,7 @@ class DialogueCoordinator:
                 )
             else:
                 different_person = self._session_state.person_id is not None
+                self._note_visitor()
                 # Different person identified: purge prior person's history immediately
                 logger.info(
                     "DialogueCoordinator: subject changed from %s to %s; purging history",
@@ -1089,14 +1100,23 @@ class DialogueCoordinator:
                     is_authorized=is_valid_auth,
                 )
 
+        with self._state_lock:
+            self._note_visitor()
         if different_person:
             self._abort_private_speech()
+
+    def _note_visitor(self) -> None:
+        """Remember that the recognised person in the current session was here."""
+        session = self._session_state
+        if session is not None:
+            self._visitors.see(session.person_id, session.display_name, time.monotonic())
 
     def _on_person_lost_identity(self, event: PersonLostIdentityEvent) -> None:
         """Handle identity loss: immediately downgrade privilege and start grace period."""
         with self._state_lock:
             if self._session_state is None or self._session_state.session_id != event.session_id:
                 return
+            self._note_visitor()
             logger.info(
                 "DialogueCoordinator: identity lost for session %s; downgrading privilege",
                 event.session_id,
@@ -1117,6 +1137,7 @@ class DialogueCoordinator:
                     "DialogueCoordinator: session %s ended; purging dialogue history",
                     event.session_id,
                 )
+                self._note_visitor()
                 self._session_state.reset()
                 self._session_state = None
 
@@ -1507,6 +1528,12 @@ class DialogueCoordinator:
                 knowledge_context, direct_response = seen, None
                 is_direct_profile_response = False
             image: dict[str, Any] = {} if picture is None else {"image": picture}
+
+            # Only a signed-in person is told who else has been here, and only names.
+            if requested_person_id is not None and is_earlier_visitor_question(prompt_text):
+                others = self._visitors.others(requested_person_id, time.monotonic())
+                knowledge_context = f"{knowledge_context}\n\n{visitor_note(others)}".strip()
+                direct_response, is_direct_profile_response = None, False
 
             # 4. Generate response via LLMProvider (outside state lock)
             error_code: str | None = None

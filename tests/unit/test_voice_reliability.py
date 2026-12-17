@@ -948,3 +948,39 @@ def test_a_new_public_question_after_a_private_one_is_not_private(registry) -> N
     coord.handle_turn(user_text="What is a robot?", blocking_tts=True)
     assert seen == [False]
     coord.close()
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_only_a_signed_in_person_is_told_who_was_here_before(registry, signed_in) -> None:
+    llm = FakeLLM()
+    coord = _coordinator(FakeSTT([]), FakeTTS(), llm, language="en")
+    given: list[str] = []
+    write = llm.generate_response
+
+    def record(*args, **kwargs):
+        given.append(kwargs.get("filtered_context", args[1] if len(args) > 1 else ""))
+        return write(*args, **kwargs)
+
+    llm.generate_response = record  # type: ignore[method-assign]
+    coord._visitors.see("p-earlier", "Rahim", time.monotonic())
+    if signed_in:
+        _authorized_visitor(coord)
+    coord.handle_turn(user_text="Who was here before me?", blocking_tts=True)
+
+    assert ("Rahim" in given[0]) is signed_in
+    coord.close()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Do you remember the person who was standing in front of you a while ago?",
+        "Can you recall the name of the previous person?",
+        "একটু আগে কে ছিল?",
+    ],
+)
+def test_questions_about_an_earlier_visitor_are_recognised(question) -> None:
+    from dh360_hi.application.conversation import is_earlier_visitor_question
+
+    assert is_earlier_visitor_question(question)
+    assert not is_earlier_visitor_question("Who is the vice chancellor?")
