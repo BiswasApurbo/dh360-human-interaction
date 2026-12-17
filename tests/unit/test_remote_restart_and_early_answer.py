@@ -195,3 +195,48 @@ def test_hesitations_are_spoken_but_not_shown() -> None:
         "It depends on your subject. The umbrella course is, popular."
     )
     coordinator.close()
+
+
+def _signed_in(coordinator: DialogueCoordinator) -> None:
+    controller = MagicMock()
+    controller.get_current.return_value = MagicMock(
+        is_active=True, is_authorized=True, person_id="p-1", display_name="Visitor"
+    )
+    coordinator._auth_controller = controller
+
+
+def test_a_signed_in_persons_public_question_is_prepared_early() -> None:
+    coordinator, writer, voice, ears = _listening()
+    _signed_in(coordinator)
+    ears.on_sentence_end("I have a fever")
+    _wait_for(lambda: voice.prepared == ["Drink plenty of water."])
+    coordinator.handle_turn(
+        user_text="I have a fever", language="en", speak_response=True, blocking_tts=True
+    )
+    assert writer.calls == ["I have a fever"], "the early answer is the one used"
+    coordinator.close()
+
+
+def test_a_question_using_the_profile_is_not_prepared_early() -> None:
+    coordinator, writer, _voice, ears = _listening()
+    _signed_in(coordinator)
+    coordinator._knowledge_service.build_knowledge_context.return_value = (
+        "Authorized Person Context:\nRole: Engineer"
+    )
+    ears.on_sentence_end("What is my role")
+    time.sleep(0.2)
+    assert writer.calls == []
+    assert coordinator._draft is None
+    coordinator.close()
+
+
+def test_the_voice_of_a_one_sentence_answer_is_also_prepared_early() -> None:
+    coordinator, writer, voice, ears = _listening()
+
+    def stream(prompt, **_kwargs):
+        yield "Drink plenty of water."
+
+    writer.generate_response_stream = stream  # type: ignore[method-assign]
+    ears.on_sentence_end("I have a fever")
+    _wait_for(lambda: voice.prepared == ["Drink plenty of water."])
+    coordinator.close()

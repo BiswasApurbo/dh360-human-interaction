@@ -51,6 +51,9 @@ class AnswerDraft:
                 if not notified:
                     text += token
                     notified = self._on_text(text)
+            # A one-sentence answer ends with nothing after it to mark the sentence.
+            if not notified and text and not self._cancelled.is_set():
+                self._on_text(text.rstrip() + " ")
         except Exception as exc:
             logger.warning("Early answer failed: %s: %s", type(exc).__name__, str(exc)[:200])
             self._error = exc

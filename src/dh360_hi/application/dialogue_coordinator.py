@@ -592,7 +592,8 @@ class DialogueCoordinator:
     def _start_draft(self, prompt: str) -> None:
         """Begin the answer while still listening, so the quiet wait is not wasted.
 
-        Only for anonymous speakers: nothing private is sent to the model on a guess.
+        Nothing private is sent to the model on a guess: a question that would use
+        somebody's profile or earlier private exchanges waits until it is complete.
         """
         try:
             llm: Any = self._llm_provider
@@ -604,22 +605,35 @@ class DialogueCoordinator:
             ):
                 return
             auth = self._auth_controller.get_current() if self._auth_controller else None
-            if auth is not None and auth.is_authorized:
-                return
+            signed_in = (
+                auth
+                if auth is not None
+                and auth.is_active
+                and auth.is_authorized
+                and auth.person_id is not None
+                else None
+            )
+            signed_in_id = signed_in.person_id if signed_in else None
             with self._state_lock:
                 if not self._thinking_early:
                     return
                 session = self._session_state
-                if session is not None and session.person_id is not None:
+                person_id = session.person_id if session is not None else None
+                if signed_in_id is not None and person_id not in (None, signed_in_id):
                     return
-                history = self._recall(None, authorized_id=None)
+                history = self._recall(None, authorized_id=signed_in_id)
 
             from dh360_hi.backend.robot_registry import RobotRegistry
 
             robot = RobotRegistry.get_instance().get_active_robot()
             # The same words and language the voice loop will hand to the turn.
             prompt = self._strip_wake_phrase(prompt)
-            if not prompt:
+            # Who else was here is told only to the finished question.
+            if not prompt or is_earlier_visitor_question(prompt):
+                return
+            # A recognised person's picture goes with their name, so it is not sent early.
+            recognised = signed_in_id is not None or person_id is not None
+            if recognised and self._frame_provider and is_camera_question(prompt):
                 return
             language = _requested_language(prompt, self._robot_language())
             # A question about what the robot sees gets its picture now, so it waits no
@@ -630,12 +644,20 @@ class DialogueCoordinator:
             context = self._knowledge_service.build_knowledge_context(
                 query=retrieval_query(prompt, history),
                 language=language,
-                auth_session=None,
-                requested_person_id=None,
+                auth_session=signed_in,
+                requested_person_id=signed_in_id,
                 tenant_id=None,
                 robot_id=robot.robot_id if robot else None,
             )
             context = with_follow_up_note(context, prompt, history)
+            if signed_in_id is not None and self._needs_profile(
+                prompt, language, context, signed_in_id, direct
+            ):
+                return
+            if any(turn.metadata.get("is_privileged") for turn in history):
+                if may_refer_back(prompt):
+                    return
+                history = [turn for turn in history if not turn.metadata.get("is_privileged")]
             if picture is not None:
                 context, direct = seen, None
 
@@ -672,6 +694,28 @@ class DialogueCoordinator:
                 )
         except Exception:
             logger.warning("Could not prepare an answer early", exc_info=True)
+
+    def _needs_profile(
+        self,
+        prompt: str,
+        language: SupportedLanguage,
+        context: str,
+        person_id: str,
+        direct: str | None,
+    ) -> bool:
+        """Whether answering would draw on the signed-in person's own details."""
+        if "Authorized Person Context:" in context or "অনুমোদিত ব্যক্তির তথ্য:" in context:
+            return True
+        people = getattr(self._knowledge_service, "_person_service", None)
+        if direct is not None or people is None:
+            return False
+        person = people.get_person_context(person_id)
+        return person is not None and (
+            self._knowledge_service.resolve_structured_profile_inquiry(
+                query=prompt, context=person, language=language
+            )
+            is not None
+        )
 
     def _discard_draft(self) -> None:
         with self._state_lock:
